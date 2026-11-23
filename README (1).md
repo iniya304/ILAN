@@ -1,0 +1,157 @@
+# ILAN
+
+**Focus enforcement with AI-driven learning verification.**
+
+ILAN helps a student stay on task during study hours, then checks that real studying happened. A parent sets the study time, a browser extension keeps the session honest, and an LLM quizzes the student on their own notes. Every question is grounded in what they uploaded, and every score comes with evidence.
+
+> **Status: early development.** The database, access control and backend security layer are built and tested. The extension, dashboard and AI pipeline are in progress. The [roadmap](#roadmap) shows exactly what is done and what is not, and the [evaluation plan](#evaluation-plan) lists results that will be published only once they are measured.
+
+---
+
+## Why ILAN
+
+Parental-control tools such as Google Family Link, Qustodio and Freedom block sites and apps. They cannot tell whether a student studied or just kept a study tab open. ILAN adds three things on top of blocking:
+
+1. **Meaning-based distraction detection.** A blocklist cannot separate a physics lecture from a gaming video on the same site. ILAN compares each page to the day's syllabus.
+2. **Learning verification.** Quizzes are generated from the student's own notes using retrieval-augmented generation (RAG), and descriptive answers are graded against a rubric with cited evidence.
+3. **Evidence instead of accusations.** ILAN never labels an answer "AI-written". It reports behavioral signals (paste events, typing rhythm, notes overlap, follow-up performance) and lets the parent decide.
+
+## How it works
+
+1. The parent sets the daily study duration. Only the parent can change it, and the database enforces that rule.
+2. The student starts a session and states today's syllabus. The server starts and owns the timer.
+3. The extension tracks the active tab and sends a heartbeat. Off-topic pages produce two warnings, and the third alerts the parent.
+4. The student uploads notes. They are chunked, embedded and indexed.
+5. At the end of the session, ILAN generates MCQs and descriptive questions with rubrics, plus a random follow-up question.
+6. The parent receives a daily report with scores, violations, duration and authenticity signals, and can export or delete all data at any time.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  EXT[Chrome extension<br/>Manifest V3] -->|events and heartbeat| API
+  DASH[Parent dashboard<br/>Next.js] -->|settings, reports, export| API
+  subgraph Backend
+    API[FastAPI service<br/>auth, roles, rate limits]
+    RAG[RAG and grading<br/>pgvector, BM25, reranker]
+    JOBS[Background jobs<br/>exports, reports, alerts]
+  end
+  API --> DB[(Supabase Postgres<br/>Auth, RLS, Storage)]
+  API --> RAG
+  API --> JOBS
+  RAG --> DB
+  RAG --> LLM[Claude API]
+  JOBS --> DB
+  JOBS --> MAIL[Email alerts and daily report]
+```
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Browser extension | Manifest V3, TypeScript, Vite, `chrome.tabs`, `chrome.alarms`, `declarativeNetRequest`, Transformers.js (`all-MiniLM-L6-v2`) |
+| Dashboard | Next.js, TypeScript, Tailwind CSS, Recharts |
+| Backend | FastAPI (Python), Pydantic, httpx, `limits` for rate limiting |
+| Database and auth | Supabase: PostgreSQL, Auth, Row Level Security, Storage, `pgvector`, `pg_cron` |
+| AI and retrieval | Anthropic Claude API, `BAAI/bge-small-en-v1.5` embeddings, BM25 (`rank_bm25`), `BAAI/bge-reranker-base`, PyMuPDF, Tesseract |
+| Focus signals | MediaPipe Face Landmarker, on-device (planned) |
+| Jobs and email | Redis, RQ, Resend (planned) |
+| Delivery | Docker Compose, GitHub Actions |
+
+## RAG pipeline (design)
+
+Notes go through PyMuPDF (or Tesseract for scans), heading-aware chunking, and `bge-small-en-v1.5` embeddings stored in `pgvector`. Retrieval fuses dense search and BM25 with Reciprocal Rank Fusion, then a cross-encoder reranker keeps the top passages. Claude writes each question with a rubric and cited source chunks, and a second verifier pass drops any question whose rubric is not supported by its cited passage. Grading checks each rubric point against the student's answer and quotes the evidence.
+
+## Security and privacy by design
+
+Built and tested:
+
+- **Default-deny Row Level Security on every table.** A child cannot read another family's data. Child and sibling accounts cannot change the study duration, and roles cannot be self-assigned.
+- **Roles live in a `profiles` table** created by a trigger from server-only metadata, never from user-editable metadata.
+- **Every API request is validated with Supabase Auth.** Role checks and ownership checks run on every route.
+- **Per-IP rate limiting runs before authentication,** so floods of bad tokens are stopped early. Per-user limits apply afterwards.
+- **Strict input validation:** unknown fields rejected, size caps, typed events, upload checks.
+- **Generic error responses.** No stack traces or database details reach the client, and API docs are disabled in production.
+- **Append-only audit log** for sensitive actions such as duration changes.
+- **Secret scanning script** and environment-based configuration. Only the public project URL and publishable key belong in client code.
+
+How it was verified: 8 backend tests, plus about 30 attack-style checks run against PostgreSQL 16 with a stand-in for Supabase's login and storage layer. Writing those tests found and fixed two real bugs. See [`SECURITY.md`](SECURITY.md) for the full mapping and for what is not yet tested (live Supabase, load testing, penetration testing).
+
+Privacy principles: monitoring is agreed openly with the student, raw camera frames, screenshots and keystroke text are never stored, raw events are deleted after 60 days, and the parent can export or delete everything.
+
+## Roadmap
+
+| Area | Status |
+|---|---|
+| Database schema, Row Level Security, storage policies | Done and tested |
+| Backend security baseline (auth, roles, rate limits, validation, errors) | Done and tested |
+| Frontend auth helpers (logout, idle timeout) | Written, not yet integrated |
+| Chrome extension: tab tracking, blocklist, violations, heartbeat | In progress |
+| Parent dashboard: duration, live status, reports | Planned |
+| Notes upload and RAG pipeline | Planned |
+| Rubric-graded quizzes with follow-up questions | Planned |
+| Semantic relevance detector | Planned |
+| Authenticity signals (paste, typing rhythm, notes overlap) | Planned |
+| Rewards, daily report, export, 60-day retention job | Planned |
+| Camera presence and focus estimate | Planned |
+| Real-world trial and write-up | Planned |
+
+## Evaluation plan
+
+Results will be added here as they are measured. Nothing below has been measured yet.
+
+| Component | Metric | Dataset | Status |
+|---|---|---|---|
+| Relevance detector | Precision, recall, latency, cost: on-device MiniLM vs server-side bge-small | About 200 labeled pages | Planned |
+| Retrieval | recall@5 and MRR: dense, BM25, hybrid, hybrid with reranker | About 50 questions with labeled passages | Planned |
+| Question quality | Groundedness error rate before and after the verifier | About 100 human-rated questions | Planned |
+| Grading | Cohen's kappa against human grading | About 50 hand-graded answers | Planned |
+| Prompt injection | Attack success rate before and after defenses | About 30 attacks | Planned |
+| Real-world trial | Distraction minutes and quiz trend, before and after | 2 to 3 weeks with one student | Planned |
+
+## Getting started
+
+Requires Python 3.10 or newer and a free Supabase project.
+
+```bash
+git clone https://github.com/<your-username>/ilan.git
+cd ilan/backend
+
+python -m venv .venv
+# Windows PowerShell:  .\.venv\Scripts\Activate.ps1
+# macOS or Linux:      source .venv/bin/activate
+pip install -r requirements.txt
+
+python -m pytest tests          # backend tests
+```
+
+1. Create a Supabase project and copy its URL, publishable key and secret key.
+2. Copy `backend/.env.example` to `backend/.env` and fill in the values. Never commit `.env`.
+3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, then create a **private** Storage bucket named `notes`.
+4. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
+
+## Project structure
+
+```
+backend/        FastAPI app (auth, roles, rate limits, validation) and tests
+db/             Schema with Row Level Security, plus attack-style database tests
+frontend/lib/   Supabase auth helpers (logout, idle timeout, API client)
+scripts/        Secret scanner
+SECURITY.md     Security design, key handling, test coverage and gaps
+```
+
+## Known limitations
+
+- ILAN detects tampering and cheating but cannot prevent it. A student with admin rights or a second device can bypass any browser-based tool.
+- Mobile devices are out of scope.
+- Quizzes reduce cheating but are not proof of studying: a phone can still be used to look up answers.
+- Camera signals show that a face is present, not that the student is studying, and they are noisy in poor light.
+- With data from a single student, there is no meaningful machine-learning prediction. Statistics will stay simple and clearly labeled.
+
+## Author
+
+Built by **[Your Name]**, B.Tech CSE (AI), third year.
+
+## License
+
+To be decided before the repository is made public.
