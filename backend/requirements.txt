@@ -1,0 +1,7 @@
+# Unpinned on purpose here: pin exact versions (pip-compile or uv) when you set up the repo.
+fastapi
+uvicorn[standard]
+httpx
+pydantic-settings
+limits
+cachetools

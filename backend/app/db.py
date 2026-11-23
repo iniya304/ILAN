@@ -1,0 +1,52 @@
+"""Thin PostgREST client. Uses the service-role key, so every caller MUST authorize first.
+Errors are logged without bodies and re-raised as generic messages (no DB details leak)."""
+import logging
+
+import httpx
+from fastapi import HTTPException
+
+from .config import get_settings
+
+settings = get_settings()
+log = logging.getLogger("ilan.db")
+client = httpx.AsyncClient(timeout=5.0)
+
+
+def base_url() -> str:
+    return settings.supabase_url.rstrip("/")
+
+
+def service_headers() -> dict[str, str]:
+    key = settings.supabase_service_role_key.get_secret_value()
+    return {"apikey": key, "Authorization": f"Bearer {key}"}
+
+
+async def _call(method: str, table: str, *, params: dict | None = None, json: dict | None = None):
+    try:
+        r = await client.request(
+            method,
+            f"{base_url()}/rest/v1/{table}",
+            params=params,
+            json=json,
+            headers={**service_headers(), "Prefer": "return=representation"},
+        )
+    except httpx.HTTPError:
+        log.error("database unreachable table=%s", table)
+        raise HTTPException(status_code=503, detail="Service unavailable")
+    if r.status_code >= 400:
+        log.error("database error table=%s status=%s", table, r.status_code)  # never log the body
+        raise HTTPException(status_code=502, detail="Upstream error")
+    return r.json()
+
+
+async def select_one(table: str, params: dict) -> dict | None:
+    rows = await _call("GET", table, params={**params, "limit": "1"})
+    return rows[0] if rows else None
+
+
+async def insert(table: str, row: dict) -> dict:
+    return (await _call("POST", table, json=row))[0]
+
+
+async def close() -> None:
+    await client.aclose()
