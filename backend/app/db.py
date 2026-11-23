@@ -18,6 +18,10 @@ def base_url() -> str:
 
 def service_headers() -> dict[str, str]:
     key = settings.supabase_service_role_key.get_secret_value()
+    # New-style secret keys (sb_secret_...) are not JWTs: send them in the apikey header only.
+    # Legacy service_role keys are JWTs and are sent in both headers.
+    if key.startswith("sb_secret_"):
+        return {"apikey": key}
     return {"apikey": key, "Authorization": f"Bearer {key}"}
 
 
