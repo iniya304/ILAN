@@ -50,10 +50,10 @@ def test_uploads():
     for args in [("a.exe", b"MZ", 10), ("a.pdf", b"<html>", 10), ("a.pdf", b"%PDF-", 11 * 1024 * 1024)]:
         with pytest.raises(ValueError): check_upload(*args)
 
-def test_service_headers_new_and_legacy_keys():
+def test_service_headers_new_and_legacy_keys(monkeypatch):
     from pydantic import SecretStr
     from app import db
-    db.settings.supabase_service_role_key = SecretStr("sb_secret_abc")
+    monkeypatch.setattr(db.settings, "supabase_service_role_key", SecretStr("sb_secret_abc"))
     assert db.service_headers() == {"apikey": "sb_secret_abc"}
-    db.settings.supabase_service_role_key = SecretStr("eyJlegacy")
+    monkeypatch.setattr(db.settings, "supabase_service_role_key", SecretStr("eyJlegacy"))
     assert set(db.service_headers()) == {"apikey", "Authorization"}

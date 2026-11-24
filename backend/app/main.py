@@ -1,4 +1,5 @@
 import logging
+import secrets
 import uuid
 from contextlib import asynccontextmanager
 
@@ -7,9 +8,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import db
+from . import admin, db
 from .config import get_settings
-from .schemas import EventIn, SessionOut
+from .schemas import EventIn, MemberCreate, MemberCreated, SessionOut
 from .security import AuthUser, ip_rate_limit, require_role, user_rate_limit
 
 settings = get_settings()
@@ -108,3 +109,47 @@ async def ingest_event(
         {"child_id": user.id, "session_id": str(body.session_id), "type": body.type, "payload": body.payload},
     )
     return {"ok": True}
+
+
+MAX_MEMBERS = 10
+
+
+@app.post("/members", response_model=MemberCreated, status_code=201, dependencies=[Depends(ip_rate_limit)])
+async def create_member(
+    body: MemberCreate,
+    user: AuthUser = Depends(require_role("parent")),
+    _: None = Depends(user_rate_limit("5/minute")),
+):
+    """A parent creates a child or sibling-viewer account. The server picks the role and
+    generates the password; the password is returned once and never stored or logged."""
+    existing = await db.select_many(
+        "family_links", {"parent_id": f"eq.{user.id}", "select": "member_id", "limit": str(MAX_MEMBERS)}
+    )
+    if len(existing) >= MAX_MEMBERS:
+        raise HTTPException(status_code=409, detail="Member limit reached")
+
+    password = secrets.token_urlsafe(12)
+    email = body.email.lower()
+    member_id = await admin.create_auth_user(email, password, body.member_role, body.display_name)
+    try:
+        await db.insert("family_links", {"parent_id": user.id, "member_id": member_id, "member_role": body.member_role})
+        await db.update("profiles", {"id": f"eq.{member_id}"}, {"display_name": body.display_name})
+        await db.insert(
+            "audit_log",
+            {
+                "actor_id": user.id,
+                "child_id": member_id if body.member_role == "child" else None,
+                "action": "member_created",
+                "detail": {"member_id": member_id, "member_role": body.member_role},
+            },
+        )
+    except Exception:
+        await admin.delete_auth_user(member_id)  # roll back: never leave a half-created account
+        raise
+    return MemberCreated(
+        id=member_id,
+        member_role=body.member_role,
+        email=email,
+        display_name=body.display_name,
+        temporary_password=password,
+    )

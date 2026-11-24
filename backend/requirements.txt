@@ -3,5 +3,7 @@ fastapi
 uvicorn[standard]
 httpx
 pydantic-settings
+email-validator
 limits
 cachetools
+pytest

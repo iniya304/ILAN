@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
@@ -63,6 +63,31 @@ class SyllabusIn(StrictModel):
     @classmethod
     def _clean(cls, v: str) -> str:
         return clean_text(v)
+
+
+class MemberCreate(StrictModel):
+    """A parent creates a child or sibling-viewer account. The role is chosen by the parent
+    through this endpoint only; it is never accepted from the person being created."""
+
+    member_role: Literal["child", "sibling_viewer"]
+    email: EmailStr
+    display_name: str = Field(min_length=1, max_length=60)
+
+    @field_validator("display_name")
+    @classmethod
+    def _clean_name(cls, v: str) -> str:
+        v = clean_text(v)
+        if not v:
+            raise ValueError("display_name is empty")
+        return v
+
+
+class MemberCreated(BaseModel):
+    id: UUID
+    member_role: str
+    email: str
+    display_name: str
+    temporary_password: str  # shown once; never stored or logged
 
 
 # ---- File uploads (call this from the notes-upload endpoint) -------------------------

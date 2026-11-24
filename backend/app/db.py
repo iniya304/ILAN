@@ -48,6 +48,14 @@ async def select_one(table: str, params: dict) -> dict | None:
     return rows[0] if rows else None
 
 
+async def select_many(table: str, params: dict) -> list[dict]:
+    return await _call("GET", table, params=params)
+
+
+async def update(table: str, params: dict, row: dict) -> list[dict]:
+    return await _call("PATCH", table, params=params, json=row)
+
+
 async def insert(table: str, row: dict) -> dict:
     return (await _call("POST", table, json=row))[0]
 
