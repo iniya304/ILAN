@@ -1,0 +1,67 @@
+# ILAN database design
+
+Migrations, applied in order in the Supabase SQL Editor (later: `supabase/migrations/`):
+
+1. `01_schema_rls.sql`: tables, Row Level Security, storage policies
+2. `02_integrity_indexes_retention.sql`: integrity constraints, topics junction, indexes, 60-day purge
+
+```mermaid
+erDiagram
+  PROFILES ||--o{ FAMILY_LINKS : "is parent in"
+  PROFILES ||--o{ FAMILY_LINKS : "is member in"
+  PROFILES ||--o| STUDY_SETTINGS : "has one"
+  PROFILES ||--o{ SESSIONS : runs
+  SESSIONS ||--o{ EVENTS : logs
+  SESSIONS ||--o{ QUIZ_ATTEMPTS : "may have"
+  SESSIONS ||--o{ SESSION_TOPICS : covers
+  TOPICS ||--o{ SESSION_TOPICS : "appears in"
+  PROFILES ||--o{ TOPICS : studies
+  PROFILES ||--o{ NOTES : uploads
+  PROFILES ||--o{ EXPORT_JOBS : "data of"
+```
+
+## Decisions and why
+
+| Decision | Reason |
+|---|---|
+| Emails and passwords live only in Supabase `auth.users` | Auth already enforces unique emails. Copying them into `profiles` would create two sources of truth. No phone number is stored: a minor's phone is not needed (data minimization). Add one only if SMS alerts are built, with a unique constraint and an E.164 format check. |
+| `family_links` is a many-to-many junction (parent, member) | A child can have two parents, and a parent can have several children and viewers. |
+| `topics` + `session_topics` is a many-to-many junction | A topic recurs across sessions, and a session covers many topics. This is the base for mastery tracking. |
+| `child_id` is repeated on `events` and `quiz_attempts` | Deliberate denormalization: faster RLS checks and simple per-child retention and export. A composite foreign key `(session_id, child_id)` makes divergence impossible. |
+| `rubric`, `authenticity` stored as JSONB snapshots | Scores must stay explainable after raw events are purged ("snapshot, don't reference"). |
+| `audit_log` has no foreign keys and a no-update/no-delete trigger | Audit rows must survive account deletion and cannot be rewritten. |
+| Roles come from `profiles`, set by a trigger from server-only `app_metadata` | Users can edit `user_metadata`, so it is never trusted. |
+| Small tables, few indexes | Estimated about 1,000 events per child per day, so about 60,000 rows at the 60-day limit. Partitioning would be over-engineering here. |
+
+## Indexes (all foreign keys used in queries are covered)
+
+`sessions(child_id, started_at desc)`, `events(child_id, created_at)`, `events(session_id)`,
+`events` BRIN on `created_at` (purge), `quiz_attempts(child_id, created_at desc)`,
+`quiz_attempts(session_id)`, `notes(child_id, created_at desc)`, `export_jobs(child_id, created_at desc)`,
+`audit_log(child_id, created_at desc)`, `session_topics(topic_id)`, unique `topics(child_id, lower(name))`.
+Primary-key and unique constraints are indexed by Postgres automatically; plain foreign keys are not.
+
+## Tables still to add (with the feature that needs them)
+
+- RAG stage: `note_chunks` (text + `pgvector` embedding), `quiz_questions`, and a `question_chunks` junction (a question cites many chunks; a chunk supports many questions).
+- Rewards: `points_ledger`, `rewards`, `badges`.
+- Reports: `daily_reports`. Adaptive quizzing: `topic_mastery` (child, topic).
+- Parent deletion with 7-day grace: `deletion_requests`.
+- Per-family allow/block rules: `site_rules`.
+
+## Migration plan
+
+- Treat each applied SQL file as immutable. Every change is a new numbered file.
+- Move to the Supabase CLI when you start the extension and dashboard: `supabase init`, `supabase migration new <name>`, `supabase db reset` (local rebuild), `supabase db push` (apply to the hosted project).
+- Use two Supabase projects (the free plan allows two): one for development, one for the trial.
+- In CI, apply all migrations to an empty database and run `db/tests/`. These tests already caught real bugs.
+- Make risky changes in steps: add the new column, backfill, switch the code, then drop the old one.
+
+## Backups and recovery
+
+- Do not assume the free plan backs anything up. The pricing summary I found lists daily backups (7-day retention) under Pro. Check your project's Backups page.
+- On the free plan: take a regular `pg_dump` of the database (connection string from the dashboard's Connect panel, or `supabase db dump`), encrypt it, and store it outside the repo.
+- A backup you have never restored is not a backup. Restore it into a scratch database once and run `db/tests/`.
+- The parent export (scores, reports) is a second, human-readable safety net.
+- Backups also hold data the 60-day purge removed. Keep backups short-lived (for example 14 days) so they do not undermine the retention policy.
+- Not yet tested: the backup and restore commands themselves.

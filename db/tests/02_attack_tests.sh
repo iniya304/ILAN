@@ -26,9 +26,9 @@ run "child inserts event directly (expect denied)"    authenticated $CA "insert 
 run "child updates own role to parent (expect denied)" authenticated $CA "update profiles set role='parent' where id='$CA';"
 run "child inserts profile (expect denied)"           authenticated $CA "insert into profiles (id, role) values (gen_random_uuid(),'parent');"
 run "child links itself to family B (expect denied)"  authenticated $CA "insert into family_links values ('$PB','$CA','child');"
-run "child uploads note for itself (expect ok)"       authenticated $CA "insert into notes (child_id, filename, storage_path) values ('$CA','a.pdf','x'); select 'inserted';"
-run "child uploads note as child B (expect denied)"   authenticated $CA "insert into notes (child_id, filename, storage_path) values ('$CB','a.pdf','x');"
-run "parent uploads note (expect denied: not a child)" authenticated $PA "insert into notes (child_id, filename, storage_path) values ('$CA','a.pdf','x');"
+run "child uploads note for itself (expect ok)"       authenticated $CA "insert into notes (child_id, filename, storage_path) values ('$CA','a.pdf','$CA/a.pdf'); select 'inserted';"
+run "child uploads note as child B (expect denied)"   authenticated $CA "insert into notes (child_id, filename, storage_path) values ('$CB','a.pdf','$CB/a.pdf');"
+run "parent uploads note (expect denied: not a child)" authenticated $PA "insert into notes (child_id, filename, storage_path) values ('$CA','a.pdf','$CA/a.pdf');"
 echo "--- AUDIT + EXPORTS"
 run "parentA edit leaves audit row w/ actor (expect 1)" authenticated $PA "update study_settings set duration_minutes=75 where child_id='$CA'; select count(*) from audit_log where actor_id='$PA';"
 su postgres -c "psql -q -d t -c \"set role authenticated; \" " >/dev/null 2>&1

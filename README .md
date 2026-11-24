@@ -127,14 +127,14 @@ python -m pytest tests          # backend tests
 
 1. Create a Supabase project and copy its URL, publishable key and secret key.
 2. Copy `backend/.env.example` to `backend/.env` and fill in the values. Never commit `.env`.
-3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, then create a **private** Storage bucket named `notes`.
+3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, then `db/02_integrity_indexes_retention.sql`, and create a **private** Storage bucket named `notes`.
 4. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
 
 ## Project structure
 
 ```
 backend/        FastAPI app (auth, roles, rate limits, validation) and tests
-db/             Schema with Row Level Security, plus attack-style database tests
+db/             Migrations (schema, Row Level Security, integrity, retention), design notes in SCHEMA.md, and database tests
 frontend/lib/   Supabase auth helpers (logout, idle timeout, API client)
 scripts/        Secret scanner
 SECURITY.md     Security design, key handling, test coverage and gaps

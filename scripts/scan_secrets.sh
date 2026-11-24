@@ -3,7 +3,7 @@
 # Also add gitleaks to CI / pre-commit for full-history coverage.
 set -u
 status=0
-PATTERNS='sk-ant-|service_role|SERVICE_ROLE|postgres(ql)?://[^ "'"'"']+:[^ "'"'"']+@|-----BEGIN (RSA |EC )?PRIVATE KEY-----|re_[A-Za-z0-9]{20,}'
+PATTERNS='sk-ant-|sb_secret_|service_role|SERVICE_ROLE|postgres(ql)?://[^ "'"'"']+:[^ "'"'"']+@|-----BEGIN (RSA |EC )?PRIVATE KEY-----|re_[A-Za-z0-9]{20,}'
 
 for dir in frontend extension; do
   [ -d "$dir" ] || continue
