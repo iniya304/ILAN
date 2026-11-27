@@ -9,8 +9,7 @@ from .config import get_settings
 
 settings = get_settings()
 log = logging.getLogger("ilan.db")
-client = httpx.AsyncClient(timeout=5.0)
-
+client = httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=10.0))
 
 def base_url() -> str:
     return settings.supabase_url.rstrip("/")

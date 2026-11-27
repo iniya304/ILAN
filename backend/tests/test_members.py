@@ -30,7 +30,8 @@ def login_as(user):
 
 @pytest.fixture
 def backend(monkeypatch):
-    log = {"inserts": [], "updates": [], "created": [], "deleted": [], "existing": [], "fail_insert_on": None}
+    log = {"inserts": [], "updates": [], "created": [], "deleted": [], "existing": [], "fail_insert_on": None,
+           "order": [], "update_returns_empty": False}
 
     async def select_many(table, params):
         return log["existing"]
@@ -38,12 +39,14 @@ def backend(monkeypatch):
     async def insert(table, row):
         if table == log["fail_insert_on"]:
             raise HTTPException(status_code=502, detail="Upstream error")
+        log["order"].append(("insert", table))
         log["inserts"].append((table, row))
         return row
 
     async def update(table, params, row):
+        log["order"].append(("update", table))
         log["updates"].append((table, params, row))
-        return [row]
+        return [] if log["update_returns_empty"] else [row]
 
     async def create_auth_user(email, password, role, name):
         log["created"].append((email, password, role, name))
@@ -72,7 +75,9 @@ def test_parent_creates_child(client, backend):
     assert tables == ["family_links", "audit_log"]
     link = backend["inserts"][0][1]
     assert link == {"parent_id": PARENT.id, "member_id": NEW_ID, "member_role": "child"}
-    assert backend["updates"][0][2] == {"display_name": "Kid"}
+    assert backend["updates"][0][2] == {"role": "child", "display_name": "Kid"}
+    # the profile role must be fixed BEFORE the link is created (the link's foreign key checks it)
+    assert backend["order"].index(("update", "profiles")) < backend["order"].index(("insert", "family_links"))
     assert r.headers["cache-control"] == "no-store"  # the one-time password must not be cached
 
 
@@ -107,6 +112,14 @@ def test_rolls_back_when_link_fails(client, backend):
     backend["fail_insert_on"] = "family_links"
     assert client.post("/members", json=BODY).status_code == 502
     assert backend["deleted"] == [NEW_ID]
+
+
+def test_rolls_back_when_profile_role_cannot_be_set(client, backend):
+    login_as(PARENT)
+    backend["update_returns_empty"] = True
+    assert client.post("/members", json=BODY).status_code == 502
+    assert backend["deleted"] == [NEW_ID]
+    assert [t for _, t in backend["order"] if t == "family_links"] == []  # no link was attempted
 
 
 def test_rolls_back_when_audit_fails(client, backend):

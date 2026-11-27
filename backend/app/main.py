@@ -132,8 +132,15 @@ async def create_member(
     email = body.email.lower()
     member_id = await admin.create_auth_user(email, password, body.member_role, body.display_name)
     try:
+        # The signup trigger can run before Supabase writes app_metadata, so the profile may start
+        # with the default role. Set it explicitly (the server decides) and confirm it took effect.
+        rows = await db.update(
+            "profiles", {"id": f"eq.{member_id}"}, {"role": body.member_role, "display_name": body.display_name}
+        )
+        if not rows or rows[0].get("role") != body.member_role:
+            log.error("profile role could not be set for a new member")
+            raise HTTPException(status_code=502, detail="Upstream error")
         await db.insert("family_links", {"parent_id": user.id, "member_id": member_id, "member_role": body.member_role})
-        await db.update("profiles", {"id": f"eq.{member_id}"}, {"display_name": body.display_name})
         await db.insert(
             "audit_log",
             {
