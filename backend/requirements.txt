@@ -8,6 +8,7 @@ limits
 cachetools
 python-multipart
 pymupdf>=1.24,<2
+pytesseract==0.3.13
 rank-bm25==0.2.2
 sentence-transformers==6.3.0
 pytest

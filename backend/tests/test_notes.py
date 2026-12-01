@@ -162,6 +162,47 @@ def test_pdf_note_upload_extracts_text(note_api):
     assert "A PDF topic" in store["metadata"]["extracted_text"]
 
 
+def test_scanned_pdf_note_upload_uses_ocr(note_api, monkeypatch):
+    client, store = note_api
+    source = pymupdf.open()
+    source_page = source.new_page()
+    source_page.insert_text((72, 72), "A scanned PDF topic")
+    image = source_page.get_pixmap(dpi=72).tobytes("png")
+    source.close()
+    scanned = pymupdf.open()
+    scanned_page = scanned.new_page()
+    scanned_page.insert_image(scanned_page.rect, stream=image)
+    pdf_content = scanned.tobytes()
+    scanned.close()
+    monkeypatch.setattr(main, "_ocr_pdf_page", lambda page: "A scanned PDF topic")
+
+    response = upload(client, store["session_id"], "scan.pdf", pdf_content)
+
+    assert response.status_code == 201
+    assert store["metadata"]["extracted_text"] == "A scanned PDF topic"
+
+
+def test_scanned_pdf_note_upload_enforces_ocr_page_limit(note_api, monkeypatch):
+    client, store = note_api
+    source = pymupdf.open()
+    source_page = source.new_page()
+    source_page.insert_text((72, 72), "Scanned page")
+    image = source_page.get_pixmap(dpi=72).tobytes("png")
+    source.close()
+    scanned = pymupdf.open()
+    for _ in range(main.MAX_OCR_PAGES + 1):
+        page = scanned.new_page()
+        page.insert_image(page.rect, stream=image)
+    pdf_content = scanned.tobytes()
+    scanned.close()
+    monkeypatch.setattr(main, "_ocr_pdf_page", lambda page: "Scanned page")
+
+    response = upload(client, store["session_id"], "scans.pdf", pdf_content)
+
+    assert response.status_code == 413
+    assert not store["uploads"]
+
+
 def test_scanned_or_blank_pdf_is_rejected(note_api):
     client, store = note_api
     document = pymupdf.open()

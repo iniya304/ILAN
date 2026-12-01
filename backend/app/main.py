@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
 import pymupdf
+import pytesseract
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -58,6 +59,9 @@ log = logging.getLogger("ilan")
 is_prod = settings.environment == "production"
 MAX_SITE_RULES = 100
 MAX_SESSION_NOTE_CHUNKS = 1000
+MAX_OCR_PAGES = 20
+MAX_OCR_PIXELS = 16_000_000
+OCR_TIMEOUT_SECONDS = 10
 
 
 @asynccontextmanager
@@ -527,8 +531,17 @@ def _extract_note_text(filename: str, content: bytes) -> str:
                 raise HTTPException(status_code=413, detail="PDF exceeds the page limit")
             parts: list[str] = []
             total_chars = 0
+            ocr_pages = 0
             for page in document:
                 part = page.get_text()
+                if not part.strip() and page.get_images():
+                    ocr_pages += 1
+                    if ocr_pages > MAX_OCR_PAGES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail="Scanned PDF exceeds the OCR page limit",
+                        )
+                    part = _ocr_pdf_page(page)
                 total_chars += len(part)
                 if total_chars > MAX_EXTRACTED_CHARS:
                     raise HTTPException(status_code=413, detail="Extracted text exceeds the size limit")
@@ -538,11 +551,40 @@ def _extract_note_text(filename: str, content: bytes) -> str:
     if not text:
         raise HTTPException(
             status_code=422,
-            detail="No extractable text found; scanned PDFs are not supported",
+            detail="No readable text found",
         )
     if len(text) > MAX_EXTRACTED_CHARS:
         raise HTTPException(status_code=413, detail="Extracted text exceeds the size limit")
     return text
+
+
+def _ocr_pdf_page(page: pymupdf.Page) -> str:
+    from PIL import Image
+
+    page_area = page.rect.width * page.rect.height
+    if page_area <= 0:
+        raise HTTPException(status_code=422, detail="Invalid scanned PDF page")
+    scale = min(200 / 72, (MAX_OCR_PIXELS / page_area) ** 0.5)
+    pixmap = page.get_pixmap(
+        matrix=pymupdf.Matrix(scale, scale),
+        colorspace=pymupdf.csRGB,
+        alpha=False,
+    )
+    image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+    try:
+        return pytesseract.image_to_string(
+            image,
+            lang="eng",
+            timeout=OCR_TIMEOUT_SECONDS,
+        )
+    except pytesseract.TesseractNotFoundError as exc:
+        raise HTTPException(status_code=503, detail="OCR service is unavailable") from exc
+    except pytesseract.TesseractError as exc:
+        log.error("Tesseract failed to read a scanned PDF page")
+        raise HTTPException(status_code=422, detail="Unable to read scanned PDF page") from exc
+    except RuntimeError as exc:
+        log.error("Tesseract timed out while reading a scanned PDF page")
+        raise HTTPException(status_code=503, detail="OCR timed out") from exc
 
 
 async def _complete_expired_session(child_id: str, session_id: str, ended_at: datetime) -> None:
@@ -652,7 +694,7 @@ async def upload_note(
         status_code = 413 if str(exc) == "file too large" else 422
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
-    text = _extract_note_text(filename, content)
+    text = await run_in_threadpool(_extract_note_text, filename, content)
     tokenizer = await run_in_threadpool(load_tokenizer)
     chunks = await run_in_threadpool(chunk_text, text, tokenizer)
     embeddings = await run_in_threadpool(

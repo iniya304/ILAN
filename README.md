@@ -21,7 +21,7 @@ Parental-control tools such as Google Family Link, Qustodio and Freedom block si
 1. The parent sets the daily study duration. Only the parent can change it, and the database enforces that rule.
 2. The student starts a session and states today's syllabus. The server starts and owns the timer.
 3. The extension tracks active tabs and sends heartbeats. Parent-configured blocked domains are stopped; the first two reported attempts warn the child, and the third creates a parent alert record.
-4. The student can upload PDF, text, or Markdown notes. Originals are stored privately; text is extracted, split into heading-aware 400-model-token chunks with 50-token overlap, and embedded locally with BGE-small. A child can retrieve the current session's notes with pgvector, BM25, reciprocal-rank fusion, and BGE reranking; retrieval quality has not yet been evaluated.
+4. The student can upload PDF, text, or Markdown notes. Originals are stored privately; text is extracted, scanned PDF pages are OCRed locally with Tesseract, then notes are split into heading-aware 400-model-token chunks with 50-token overlap and embedded locally with BGE-small. A child can retrieve the current session's notes with pgvector, BM25, reciprocal-rank fusion, and BGE reranking; retrieval quality has not yet been evaluated.
 5. RAG-generated MCQs, descriptive questions, rubrics, and follow-ups are planned.
 6. Parent reports, email/push delivery, export, and deletion workflows are planned.
 
@@ -90,7 +90,7 @@ Privacy principles: monitoring is agreed openly with the student, raw camera fra
 | Parent dashboard: authentication, duration, live status, blocklist, alerts, session and quiz-score history | Implemented; daily reports and external alert delivery pending |
 | Frontend auth helpers (logout, idle timeout) | Integrated in the dashboard |
 | Chrome extension: session start/end, tab tracking, heartbeat, blocklist | Implemented; external alert delivery pending |
-| Notes upload and text extraction | Implemented; scanned-PDF OCR pending |
+| Notes upload, text extraction, and local OCR for scanned PDFs | Implemented; OCR supports printed English and is capped at 20 scanned pages per PDF |
 | Note chunking, local embeddings, hybrid retrieval, and reranking | Implemented; retrieval evaluation pending |
 | RAG question generation, verification, and grading | Planned |
 | Rubric-graded quizzes with follow-up questions | Planned |
@@ -128,6 +128,8 @@ pip install -r requirements.txt
 
 python -m pytest tests          # backend tests
 ```
+
+Scanned-PDF OCR also requires Tesseract 5 installed on the server and available on `PATH`. OCR runs locally, supports printed English, and is limited to 20 image-only pages per PDF.
 
 1. Create a Supabase project and copy its URL, publishable key and secret key.
 2. Copy `backend/.env.example` to `backend/.env` and fill in the values. Never commit `.env`.
@@ -167,7 +169,7 @@ SECURITY.md     Security design, key handling, test coverage and gaps
 - ILAN detects tampering and cheating but cannot prevent it. A student with admin rights or a second device can bypass any browser-based tool.
 - Mobile devices are out of scope.
 - Quizzes reduce cheating but are not proof of studying: a phone can still be used to look up answers.
-- Note uploads accept PDF, plain text, and Markdown files. Text-based PDFs are extracted; scanned PDFs and OCR are not supported yet.
+- Note uploads accept PDF, plain text, and Markdown files. Scanned PDFs use local Tesseract OCR for printed English, with a 20-page OCR cap; handwriting recognition is not supported.
 - Camera signals show that a face is present, not that the student is studying, and they are noisy in poor light.
 - With data from a single student, there is no meaningful machine-learning prediction. Statistics will stay simple and clearly labeled.
 
