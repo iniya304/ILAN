@@ -15,6 +15,9 @@ from . import admin, db
 from .config import get_settings
 from .schemas import (
     EventIn,
+    ChildOverviewOut,
+    CurrentUserOut,
+    DashboardChildOut,
     MemberCreate,
     MemberCreated,
     MAX_EXTRACTED_CHARS,
@@ -96,6 +99,14 @@ async def health():
     return {"status": "ok"}
 
 
+@app.get("/me", response_model=CurrentUserOut, dependencies=[Depends(ip_rate_limit)])
+async def current_user(
+    user: AuthUser = Depends(require_role("parent", "sibling_viewer", "child")),
+    _: None = Depends(user_rate_limit("60/minute")),
+):
+    return {"id": user.id, "role": user.role}
+
+
 async def _require_parent_child(parent_id: str, child_id: uuid.UUID) -> None:
     link = await db.select_one(
         "family_links",
@@ -108,6 +119,166 @@ async def _require_parent_child(parent_id: str, child_id: uuid.UUID) -> None:
     )
     if not link:
         raise HTTPException(status_code=404, detail="Not found")
+
+
+async def _require_family_child(user: AuthUser, child_id: uuid.UUID) -> None:
+    if user.role == "parent":
+        await _require_parent_child(user.id, child_id)
+        return
+    if user.role != "sibling_viewer":
+        raise HTTPException(status_code=403, detail="Forbidden")
+    viewer_link = await db.select_one(
+        "family_links",
+        {
+            "member_id": f"eq.{user.id}",
+            "member_role": "eq.sibling_viewer",
+            "select": "parent_id",
+        },
+    )
+    if not viewer_link:
+        raise HTTPException(status_code=404, detail="Not found")
+    child_link = await db.select_one(
+        "family_links",
+        {
+            "parent_id": f"eq.{viewer_link['parent_id']}",
+            "member_id": f"eq.{child_id}",
+            "member_role": "eq.child",
+            "select": "member_id",
+        },
+    )
+    if not child_link:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+@app.get("/children", response_model=list[DashboardChildOut], dependencies=[Depends(ip_rate_limit)])
+async def list_dashboard_children(
+    user: AuthUser = Depends(require_role("parent", "sibling_viewer")),
+    _: None = Depends(user_rate_limit("60/minute")),
+):
+    if user.role == "parent":
+        parent_id = user.id
+    else:
+        viewer_link = await db.select_one(
+            "family_links",
+            {
+                "member_id": f"eq.{user.id}",
+                "member_role": "eq.sibling_viewer",
+                "select": "parent_id",
+            },
+        )
+        if not viewer_link:
+            return []
+        parent_id = viewer_link["parent_id"]
+
+    links = await db.select_many(
+        "family_links",
+        {
+            "parent_id": f"eq.{parent_id}",
+            "member_role": "eq.child",
+            "select": "member_id",
+            "limit": str(MAX_MEMBERS),
+        },
+    )
+    child_ids = [str(link["member_id"]) for link in links]
+    if not child_ids:
+        return []
+
+    profiles = await db.select_many(
+        "profiles",
+        {
+            "id": f"in.({','.join(child_ids)})",
+            "select": "id,display_name",
+            "order": "display_name.asc",
+            "limit": str(MAX_MEMBERS),
+        },
+    )
+    settings_rows = await db.select_many(
+        "study_settings",
+        {
+            "child_id": f"in.({','.join(child_ids)})",
+            "select": "child_id,duration_minutes",
+            "limit": str(MAX_MEMBERS),
+        },
+    )
+    durations = {row["child_id"]: row["duration_minutes"] for row in settings_rows}
+    return [
+        {
+            "id": profile["id"],
+            "display_name": profile["display_name"],
+            "duration_minutes": durations.get(profile["id"]),
+        }
+        for profile in profiles
+    ]
+
+
+@app.get(
+    "/children/{child_id}/overview",
+    response_model=ChildOverviewOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_child_overview(
+    child_id: uuid.UUID,
+    user: AuthUser = Depends(require_role("parent", "sibling_viewer")),
+    _: None = Depends(user_rate_limit("60/minute")),
+):
+    await _require_family_child(user, child_id)
+    profile = await db.select_one(
+        "profiles",
+        {"id": f"eq.{child_id}", "select": "id,display_name"},
+    )
+    if not profile:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    setting = await db.select_one(
+        "study_settings",
+        {"child_id": f"eq.{child_id}", "select": "duration_minutes"},
+    )
+    session = await db.select_one(
+        "sessions",
+        {
+            "child_id": f"eq.{child_id}",
+            "status": "eq.active",
+            "select": "id,started_at,planned_minutes,status,ended_at,violation_count,syllabus_text",
+        },
+    )
+    events = await db.select_many(
+        "events",
+        {
+            "child_id": f"eq.{child_id}",
+            "select": "session_id,type,payload,created_at",
+            "order": "created_at.desc",
+            "limit": "20",
+        },
+    )
+    alerts = await db.select_many(
+        "session_alerts",
+        {
+            "child_id": f"eq.{child_id}",
+            "select": "id,session_id,alert_type,detail,created_at,resolved_at",
+            "order": "created_at.desc",
+            "limit": "20",
+        },
+    )
+    rules = await db.select_many(
+        "site_rules",
+        {
+            "child_id": f"eq.{child_id}",
+            "select": "id,domain,created_at",
+            "order": "domain.asc",
+            "limit": str(MAX_SITE_RULES),
+        },
+    )
+    return {
+        "child": {
+            "id": profile["id"],
+            "display_name": profile["display_name"],
+            "duration_minutes": setting["duration_minutes"] if setting else None,
+        },
+        "active_session": session,
+        "recent_events": events,
+        "alerts": alerts,
+        "site_rules": rules,
+    }
 
 
 @app.put(
@@ -153,10 +324,10 @@ async def get_site_rules(
 )
 async def get_child_site_rules(
     child_id: uuid.UUID,
-    user: AuthUser = Depends(require_role("parent")),
+    user: AuthUser = Depends(require_role("parent", "sibling_viewer")),
     _: None = Depends(user_rate_limit("60/minute")),
 ):
-    await _require_parent_child(user.id, child_id)
+    await _require_family_child(user, child_id)
     return await db.select_many(
         "site_rules",
         {
@@ -229,10 +400,10 @@ async def remove_child_site_rule(
 )
 async def get_child_alerts(
     child_id: uuid.UUID,
-    user: AuthUser = Depends(require_role("parent")),
+    user: AuthUser = Depends(require_role("parent", "sibling_viewer")),
     _: None = Depends(user_rate_limit("60/minute")),
 ):
-    await _require_parent_child(user.id, child_id)
+    await _require_family_child(user, child_id)
     return await db.select_many(
         "session_alerts",
         {

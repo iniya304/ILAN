@@ -9,16 +9,14 @@ export const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 )
 
-// Normal logout ends this device's session; "log out everywhere" ends all of them.
 export async function logout(everywhere = false) {
-  await supabase.auth.signOut({ scope: everywhere ? 'global' : 'local' })
-  window.location.assign('/login')
+  const { error } = await supabase.auth.signOut({ scope: everywhere ? 'global' : 'local' })
+  if (error) throw error
 }
 
-// Redirect when the session ends for any reason (logout elsewhere, expiry, revoked).
-export function watchSignOut() {
+export function watchSignOut(onSignOut: () => void) {
   const { data } = supabase.auth.onAuthStateChange((event) => {
-    if (event === 'SIGNED_OUT') window.location.assign('/login')
+    if (event === 'SIGNED_OUT') onSignOut()
   })
   return () => data.subscription.unsubscribe()
 }
@@ -28,8 +26,13 @@ export async function apiFetch(path: string, init: RequestInit = {}) {
   const { data } = await supabase.auth.getSession()
   const token = data.session?.access_token
   if (!token) throw new Error('not_authenticated')
-  return fetch(`${process.env.NEXT_PUBLIC_API_URL}${path}`, {
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL
+  if (!apiUrl) throw new Error('api_url_not_configured')
+  const headers = new Headers(init.headers)
+  headers.set('Authorization', `Bearer ${token}`)
+  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  return fetch(`${apiUrl.replace(/\/+$/, '')}${path.startsWith('/') ? path : `/${path}`}`, {
     ...init,
-    headers: { ...init.headers, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers,
   })
 }

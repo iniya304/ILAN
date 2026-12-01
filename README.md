@@ -50,7 +50,7 @@ flowchart LR
 | Layer | Technology |
 |---|---|
 | Browser extension | Manifest V3, TypeScript, Vite, `chrome.tabs`, `chrome.alarms`, `declarativeNetRequest`, Transformers.js (`all-MiniLM-L6-v2`) |
-| Dashboard | Next.js, TypeScript, Tailwind CSS, Recharts |
+| Dashboard | Next.js App Router, TypeScript, Supabase Auth, CSS |
 | Backend | FastAPI (Python), Pydantic, httpx, `limits` for rate limiting |
 | Database and auth | Supabase: PostgreSQL, Auth, Row Level Security, Storage, `pgvector`, `pg_cron` |
 | AI and retrieval | Anthropic Claude API, `BAAI/bge-small-en-v1.5` embeddings, BM25 (`rank_bm25`), `BAAI/bge-reranker-base`, PyMuPDF, Tesseract |
@@ -75,9 +75,9 @@ Built and tested:
 - **Append-only audit log** for sensitive actions such as duration changes.
 - **Secret scanning script** and environment-based configuration. Only the public project URL and publishable key belong in client code.
 
-How it was verified: 8 backend tests, plus about 30 attack-style checks run against PostgreSQL 16 with a stand-in for Supabase's login and storage layer. Writing those tests found and fixed two real bugs. See [`SECURITY.md`](SECURITY.md) for the full mapping and for what is not yet tested (live Supabase, load testing, penetration testing).
+How it was verified: backend API and authorization tests live in `backend/tests`; SQL integrity checks live in `db/tests` and require PostgreSQL/Supabase. Live Supabase, load testing, and penetration testing remain unverified. See [`SECURITY.md`](SECURITY.md) for the security mapping and current gaps.
 
-Privacy principles: monitoring is agreed openly with the student, raw camera frames, screenshots and keystroke text are never stored, raw events are deleted after 60 days, and the parent can export or delete everything.
+Privacy principles: monitoring is agreed openly with the student, raw camera frames, screenshots and keystroke text are never stored, and raw events are deleted after 60 days. Parent export and deletion workflows are still pending.
 
 ## Roadmap
 
@@ -85,9 +85,9 @@ Privacy principles: monitoring is agreed openly with the student, raw camera fra
 |---|---|
 | Database schema, Row Level Security, storage policies | Done and tested |
 | Backend security baseline (auth, roles, rate limits, validation, errors) | Done and tested |
-| Frontend auth helpers (logout, idle timeout) | Written, not yet integrated |
-| Chrome extension: session start/end, tab tracking, heartbeat, blocklist | Implemented; parent UI and external alert delivery pending |
-| Parent dashboard: duration, live status, reports | Planned; parent duration API is available |
+| Parent dashboard: authentication, duration, live status, blocklist, alerts | Implemented; reports, history, and external alert delivery pending |
+| Frontend auth helpers (logout, idle timeout) | Integrated in the dashboard |
+| Chrome extension: session start/end, tab tracking, heartbeat, blocklist | Implemented; external alert delivery pending |
 | Notes upload and text extraction | Implemented; scanned-PDF OCR pending |
 | RAG indexing, retrieval, quizzes, and grading | Planned |
 | Rubric-graded quizzes with follow-up questions | Planned |
@@ -132,13 +132,27 @@ python -m pytest tests          # backend tests
 4. Enable `pg_cron` and schedule `public.create_missed_heartbeat_alerts()` and `public.purge_old_events(60)` as documented in `db/06_monitoring_alerts.sql` and `db/02_integrity_indexes_retention.sql`.
 5. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
 
+### Run the dashboard
+
+Use Node.js 20.9 or newer. Create a parent account in Supabase Auth, then configure the dashboard:
+
+```powershell
+cd ../frontend
+npm ci
+Copy-Item .env.example .env.local
+npm run dev
+```
+
+Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_API_URL` in `frontend/.env.local`. The backend's `ALLOWED_ORIGINS` must include the dashboard origin (`http://localhost:3000` for local development). The dashboard supports parent sign-in, child accounts, duration settings, blocklist management, and family session/alert viewing. It does not yet include reports, export/deletion, or email/push delivery.
+
 ## Project structure
 
 ```
 backend/        FastAPI app (auth, roles, rate limits, validation) and tests
 db/             Migrations (schema, Row Level Security, integrity, retention), design notes in SCHEMA.md, and database tests
 extension/      Manifest V3 session monitor
-frontend/lib/   Supabase auth helpers (logout, idle timeout, API client)
+frontend/app/   Next.js parent/sibling dashboard and sign-in page
+frontend/lib/   Supabase auth, API client, and idle logout
 scripts/        Secret scanner
 SECURITY.md     Security design, key handling, test coverage and gaps
 ```

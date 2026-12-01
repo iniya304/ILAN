@@ -148,6 +148,42 @@ class SessionAlertOut(BaseModel):
     resolved_at: datetime | None
 
 
+class CurrentUserOut(BaseModel):
+    id: UUID
+    role: Literal["parent", "sibling_viewer", "child"]
+
+
+class DashboardChildOut(BaseModel):
+    id: UUID
+    display_name: str | None
+    duration_minutes: int | None
+
+
+class DashboardSessionOut(BaseModel):
+    id: UUID
+    started_at: datetime
+    planned_minutes: int
+    status: Literal["active", "completed", "abandoned"]
+    ended_at: datetime | None
+    violation_count: int
+    syllabus_text: str | None = None
+
+
+class DashboardEventOut(BaseModel):
+    session_id: UUID
+    type: Literal["tab_change", "violation", "heartbeat", "paste", "quiz_answer_meta"]
+    payload: dict
+    created_at: datetime
+
+
+class ChildOverviewOut(BaseModel):
+    child: DashboardChildOut
+    active_session: DashboardSessionOut | None
+    recent_events: list[DashboardEventOut]
+    alerts: list[SessionAlertOut]
+    site_rules: list[SiteRuleOut]
+
+
 class SyllabusIn(StrictModel):
     session_id: UUID
     topics: str = Field(min_length=1, max_length=2000)
