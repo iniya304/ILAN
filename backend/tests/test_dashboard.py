@@ -29,6 +29,17 @@ def dashboard_api(monkeypatch):
         "violation_count": 1,
         "syllabus_text": "Algebra",
     }
+    history = [
+        {
+            "id": "b1000000-0000-0000-0000-00000000000b",
+            "started_at": now,
+            "planned_minutes": 30,
+            "status": "abandoned",
+            "ended_at": now,
+            "violation_count": 0,
+            "syllabus_text": "Geometry",
+        }
+    ]
     store = {
         "user": AuthUser(id=PARENT_ID, role="parent"),
         "links": [child_link, viewer_link],
@@ -38,6 +49,15 @@ def dashboard_api(monkeypatch):
         ],
         "settings": [{"child_id": CHILD_ID, "duration_minutes": 45}],
         "sessions": [session],
+        "history": history,
+        "quiz_history": [
+            {
+                "id": "c1000000-0000-0000-0000-00000000000a",
+                "session_id": SESSION_ID,
+                "score": 80.0,
+                "created_at": now,
+            }
+        ],
         "events": [
             {
                 "session_id": SESSION_ID,
@@ -112,6 +132,15 @@ def dashboard_api(monkeypatch):
             return list(store["alerts"])
         if table == "site_rules":
             return list(store["rules"])
+        if table == "sessions":
+            assert params["status"] == "in.(completed,abandoned)"
+            assert params["order"] == "started_at.desc"
+            assert params["limit"] == "10"
+            return list(store["history"])
+        if table == "quiz_attempts":
+            assert params["order"] == "created_at.desc"
+            assert params["limit"] == "20"
+            return list(store["quiz_history"])
         raise AssertionError(f"Unexpected table: {table}")
 
     monkeypatch.setattr(db, "select_one", select_one)
@@ -153,6 +182,8 @@ def test_sibling_viewer_can_read_family_overview(dashboard_api):
     overview = response.json()
     assert overview["child"]["display_name"] == "Student"
     assert overview["active_session"]["syllabus_text"] == "Algebra"
+    assert overview["session_history"][0]["syllabus_text"] == "Geometry"
+    assert overview["quiz_history"][0]["score"] == 80
     assert overview["recent_events"][0]["type"] == "violation"
     assert overview["alerts"][0]["alert_type"] == "missed_heartbeat"
     assert overview["site_rules"][0]["domain"] == "example.com"

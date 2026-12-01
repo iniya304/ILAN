@@ -170,6 +170,13 @@ class DashboardSessionOut(BaseModel):
     syllabus_text: str | None = None
 
 
+class DashboardQuizOut(BaseModel):
+    id: UUID
+    session_id: UUID | None
+    score: float | None
+    created_at: datetime
+
+
 class DashboardEventOut(BaseModel):
     session_id: UUID
     type: Literal["tab_change", "violation", "heartbeat", "paste", "quiz_answer_meta"]
@@ -180,6 +187,8 @@ class DashboardEventOut(BaseModel):
 class ChildOverviewOut(BaseModel):
     child: DashboardChildOut
     active_session: DashboardSessionOut | None
+    session_history: list[DashboardSessionOut]
+    quiz_history: list[DashboardQuizOut]
     recent_events: list[DashboardEventOut]
     alerts: list[SessionAlertOut]
     site_rules: list[SiteRuleOut]

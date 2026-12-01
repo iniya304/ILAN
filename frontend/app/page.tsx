@@ -20,6 +20,16 @@ type Event = {
   payload: Record<string, unknown>;
   created_at: string;
 };
+type SessionHistory = {
+  id: string;
+  started_at: string;
+  planned_minutes: number;
+  status: "active" | "completed" | "abandoned";
+  ended_at: string | null;
+  violation_count: number;
+  syllabus_text: string | null;
+};
+type QuizHistory = { id: string; session_id: string | null; score: number | null; created_at: string };
 type Rule = { id: string; domain: string };
 type Overview = {
   child: Child;
@@ -29,6 +39,8 @@ type Overview = {
     violation_count: number;
     syllabus_text: string | null;
   } | null;
+  session_history: SessionHistory[];
+  quiz_history: QuizHistory[];
   recent_events: Event[];
   alerts: Alert[];
   site_rules: Rule[];
@@ -333,6 +345,39 @@ export default function DashboardPage() {
               <span className="small-muted">Started {new Date(activeSession.started_at).toLocaleString()}</span>
             </section>
           )}
+
+          <div className="content-grid">
+            <section className="panel">
+              <p className="eyebrow">RECENT</p><h2>Study sessions</h2>
+              {currentOverview.session_history.length ? (
+                <div className="table-scroll"><table><thead><tr><th>Started</th><th>Topics</th><th>Planned</th><th>Status</th><th>Warnings</th></tr></thead><tbody>
+                  {currentOverview.session_history.map((session) => (
+                    <tr key={session.id}>
+                      <td>{new Date(session.started_at).toLocaleString()}</td>
+                      <td>{session.syllabus_text || "—"}</td>
+                      <td>{session.planned_minutes} min</td>
+                      <td>{session.status}</td>
+                      <td>{session.violation_count}</td>
+                    </tr>
+                  ))}
+                </tbody></table></div>
+              ) : <p className="muted empty-state">No completed sessions recorded.</p>}
+            </section>
+
+            <section className="panel">
+              <p className="eyebrow">RECENT</p><h2>Quiz scores</h2>
+              {currentOverview.quiz_history.length ? (
+                <ul className="item-list">
+                  {currentOverview.quiz_history.map((attempt) => (
+                    <li key={attempt.id}>
+                      <span>{attempt.score === null ? "Not scored" : `${attempt.score}%`}</span>
+                      <small>{new Date(attempt.created_at).toLocaleString()}</small>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="muted empty-state">No quiz scores recorded yet.</p>}
+            </section>
+          </div>
 
           {canManage && (
             <section className="panel">

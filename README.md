@@ -85,7 +85,7 @@ Privacy principles: monitoring is agreed openly with the student, raw camera fra
 |---|---|
 | Database schema, Row Level Security, storage policies | Done and tested |
 | Backend security baseline (auth, roles, rate limits, validation, errors) | Done and tested |
-| Parent dashboard: authentication, duration, live status, blocklist, alerts | Implemented; reports, history, and external alert delivery pending |
+| Parent dashboard: authentication, duration, live status, blocklist, alerts, session and quiz-score history | Implemented; daily reports and external alert delivery pending |
 | Frontend auth helpers (logout, idle timeout) | Integrated in the dashboard |
 | Chrome extension: session start/end, tab tracking, heartbeat, blocklist | Implemented; external alert delivery pending |
 | Notes upload and text extraction | Implemented; scanned-PDF OCR pending |
@@ -144,7 +144,7 @@ Copy-Item .env.example .env.local
 npm run dev
 ```
 
-Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_API_URL` in `frontend/.env.local`. The backend's `ALLOWED_ORIGINS` must include the dashboard origin (`http://localhost:3000` for local development). The dashboard supports parent sign-in, child accounts, duration settings, blocklist management, and family session/alert viewing. It does not yet include reports, export/deletion, or email/push delivery.
+Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_API_URL` in `frontend/.env.local`. The backend's `ALLOWED_ORIGINS` must include the dashboard origin (`http://localhost:3000` for local development). The dashboard supports parent sign-in, child accounts, duration settings, blocklist management, family session/alert viewing, and session/quiz-score history. It does not yet include daily reports, export/deletion, or email/push delivery.
 
 ## Project structure
 

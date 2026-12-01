@@ -242,6 +242,25 @@ async def get_child_overview(
             "select": "id,started_at,planned_minutes,status,ended_at,violation_count,syllabus_text",
         },
     )
+    session_history = await db.select_many(
+        "sessions",
+        {
+            "child_id": f"eq.{child_id}",
+            "status": "in.(completed,abandoned)",
+            "select": "id,started_at,planned_minutes,status,ended_at,violation_count,syllabus_text",
+            "order": "started_at.desc",
+            "limit": "10",
+        },
+    )
+    quiz_history = await db.select_many(
+        "quiz_attempts",
+        {
+            "child_id": f"eq.{child_id}",
+            "select": "id,session_id,score,created_at",
+            "order": "created_at.desc",
+            "limit": "20",
+        },
+    )
     events = await db.select_many(
         "events",
         {
@@ -276,6 +295,8 @@ async def get_child_overview(
             "duration_minutes": setting["duration_minutes"] if setting else None,
         },
         "active_session": session,
+        "session_history": session_history,
+        "quiz_history": quiz_history,
         "recent_events": events,
         "alerts": alerts,
         "site_rules": rules,
