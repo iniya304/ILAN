@@ -177,7 +177,7 @@ SECURITY.md     Security design, key handling, test coverage and gaps
 
 ## Author
 
-Built by **[Your Name]**, B.Tech CSE (AI), third year.
+Built by **[Iniya M]**, B.Tech CSE (AI), third year.
 
 ## License
 
