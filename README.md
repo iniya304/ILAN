@@ -21,7 +21,7 @@ Parental-control tools such as Google Family Link, Qustodio and Freedom block si
 1. The parent sets the daily study duration. Only the parent can change it, and the database enforces that rule.
 2. The student starts a session and states today's syllabus. The server starts and owns the timer.
 3. The extension tracks active tabs and sends heartbeats. Parent-configured blocked domains are stopped; the first two reported attempts warn the child, and the third creates a parent alert record.
-4. The student can upload PDF, text, or Markdown notes. Originals are stored privately and text is extracted; chunking, embeddings, and retrieval are still planned.
+4. The student can upload PDF, text, or Markdown notes. Originals are stored privately, text is extracted, and heading-aware 400-whitespace-token chunks with 50-token overlap are persisted. Embedding generation and retrieval are still planned; these initial chunk sizes have not been evaluated.
 5. RAG-generated MCQs, descriptive questions, rubrics, and follow-ups are planned.
 6. Parent reports, email/push delivery, export, and deletion workflows are planned.
 
@@ -89,7 +89,8 @@ Privacy principles: monitoring is agreed openly with the student, raw camera fra
 | Frontend auth helpers (logout, idle timeout) | Integrated in the dashboard |
 | Chrome extension: session start/end, tab tracking, heartbeat, blocklist | Implemented; external alert delivery pending |
 | Notes upload and text extraction | Implemented; scanned-PDF OCR pending |
-| RAG indexing, retrieval, quizzes, and grading | Planned |
+| Note chunking and vector-ready schema | Implemented; embeddings and retrieval pending |
+| RAG retrieval, quizzes, and grading | Planned |
 | Rubric-graded quizzes with follow-up questions | Planned |
 | Semantic relevance detector | Planned |
 | Authenticity signals (paste, typing rhythm, notes overlap) | Planned |
@@ -128,7 +129,7 @@ python -m pytest tests          # backend tests
 
 1. Create a Supabase project and copy its URL, publishable key and secret key.
 2. Copy `backend/.env.example` to `backend/.env` and fill in the values. Never commit `.env`.
-3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, `db/04_backend_settings_audit.sql`, `db/05_session_syllabus_notes.sql`, and `db/06_monitoring_alerts.sql`, then create a **private** Storage bucket named `notes`.
+3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, `db/04_backend_settings_audit.sql`, `db/05_session_syllabus_notes.sql`, `db/06_monitoring_alerts.sql`, and `db/07_note_chunks.sql`, then create a **private** Storage bucket named `notes`.
 4. Enable `pg_cron` and schedule `public.create_missed_heartbeat_alerts()` and `public.purge_old_events(60)` as documented in `db/06_monitoring_alerts.sql` and `db/02_integrity_indexes_retention.sql`.
 5. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
 

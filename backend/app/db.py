@@ -30,7 +30,7 @@ async def _call(
     table: str,
     *,
     params: dict | None = None,
-    json: dict | None = None,
+    json: dict | list[dict] | None = None,
     prefer: str = "return=representation",
 ):
     try:
@@ -69,6 +69,11 @@ async def delete(table: str, params: dict) -> list[dict]:
 
 async def insert(table: str, row: dict) -> dict:
     return (await _call("POST", table, json=row))[0]
+
+
+async def insert_many(table: str, rows: list[dict], batch_size: int = 100) -> None:
+    for offset in range(0, len(rows), batch_size):
+        await _call("POST", table, json=rows[offset : offset + batch_size])
 
 
 async def upsert(table: str, row: dict) -> dict:

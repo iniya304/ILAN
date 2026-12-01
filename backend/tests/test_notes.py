@@ -29,6 +29,7 @@ def note_api(monkeypatch):
             "status": "active",
         },
         "metadata": None,
+        "chunks": [],
         "uploads": [],
         "deletes": [],
     }
@@ -44,12 +45,17 @@ def note_api(monkeypatch):
 
     async def insert(table, row):
         assert table == "notes"
-        store["metadata"] = row
-        return {
+        store["metadata"] = {
             **row,
             "id": str(uuid.uuid4()),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
+        return store["metadata"]
+
+    async def insert_many(table, rows, batch_size=100):
+        assert table == "note_chunks"
+        assert batch_size == 100
+        store["chunks"].extend(rows)
 
     async def upload(bucket, path, content, content_type):
         store["uploads"].append((bucket, path, content, content_type))
@@ -57,8 +63,15 @@ def note_api(monkeypatch):
     async def delete(bucket, path):
         store["deletes"].append((bucket, path))
 
+    async def delete_rows(table, params):
+        assert table == "notes"
+        store["deleted_note"] = params["id"]
+        return []
+
     monkeypatch.setattr(db, "select_one", select_one)
     monkeypatch.setattr(db, "insert", insert)
+    monkeypatch.setattr(db, "insert_many", insert_many)
+    monkeypatch.setattr(db, "delete", delete_rows)
     monkeypatch.setattr(db, "upload_storage_object", upload)
     monkeypatch.setattr(db, "delete_storage_object", delete)
     app.dependency_overrides[get_current_user] = lambda: AuthUser(id=child_id, role="child")
@@ -83,6 +96,7 @@ def test_text_note_upload_is_stored_with_extracted_text_and_session(note_api):
     assert response.status_code == 201
     assert response.json()["filename"] == "lesson.md"
     assert response.json()["extracted_chars"] == len("Algebra basics")
+    assert response.json()["chunk_count"] == 1
     assert store["metadata"]["session_id"] == store["session_id"]
     assert store["metadata"]["child_id"] == store["child_id"]
     assert store["metadata"]["extracted_text"] == "Algebra basics"
@@ -91,6 +105,16 @@ def test_text_note_upload_is_stored_with_extracted_text_and_session(note_api):
     assert path.startswith(store["child_id"] + "/")
     assert content == b"\xef\xbb\xbf  Algebra basics\n"
     assert content_type == "text/markdown"
+    assert store["chunks"] == [
+        {
+            "note_id": store["metadata"]["id"],
+            "child_id": store["child_id"],
+            "chunk_index": 0,
+            "content": "Algebra basics",
+            "heading": None,
+            "token_count": 2,
+        }
+    ]
 
 
 def test_pdf_note_upload_extracts_text(note_api):
@@ -172,6 +196,20 @@ def test_failed_metadata_insert_deletes_uploaded_object(note_api, monkeypatch):
 
     assert response.status_code == 502
     assert len(store["uploads"]) == 1
+    assert store["deletes"] == [("notes", store["uploads"][0][1])]
+
+
+def test_failed_chunk_insert_removes_note_metadata_and_uploaded_object(note_api, monkeypatch):
+    client, store = note_api
+
+    async def fail_insert_many(_table, _rows, batch_size=100):
+        raise HTTPException(status_code=502, detail="Upstream error")
+
+    monkeypatch.setattr(db, "insert_many", fail_insert_many)
+    response = upload(client, store["session_id"], "lesson.txt", b"Algebra")
+
+    assert response.status_code == 502
+    assert store["deleted_note"] == f"eq.{store['metadata']['id']}"
     assert store["deletes"] == [("notes", store["uploads"][0][1])]
 
 

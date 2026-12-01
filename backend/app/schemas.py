@@ -121,6 +121,7 @@ class NoteUploadOut(BaseModel):
     id: UUID
     filename: str
     extracted_chars: int
+    chunk_count: int
     created_at: datetime
 
 

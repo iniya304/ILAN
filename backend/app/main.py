@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 
 from . import admin, db
 from .config import get_settings
+from .rag import chunk_text
 from .schemas import (
     EventIn,
     ChildOverviewOut,
@@ -618,6 +619,7 @@ async def upload_note(
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
     text = _extract_note_text(filename, content)
+    chunks = chunk_text(text)
     suffix = PurePosixPath(filename).suffix.lower()
     content_type = {
         ".pdf": "application/pdf",
@@ -651,10 +653,47 @@ async def upload_note(
                 detail="Note upload could not be saved or cleaned up",
             ) from exc
         raise
+    try:
+        await db.insert_many(
+            "note_chunks",
+            [
+                {
+                    "note_id": note["id"],
+                    "child_id": user.id,
+                    "chunk_index": chunk.index,
+                    "content": chunk.content,
+                    "heading": chunk.heading,
+                    "token_count": chunk.token_count,
+                }
+                for chunk in chunks
+            ],
+        )
+    except Exception as exc:
+        cleanup_failed = False
+        try:
+            await db.delete(
+                "notes",
+                {"id": f"eq.{note['id']}", "child_id": f"eq.{user.id}"},
+            )
+        except Exception:
+            cleanup_failed = True
+            log.exception("note metadata cleanup failed after chunk indexing error")
+        try:
+            await db.delete_storage_object("notes", storage_path)
+        except Exception:
+            cleanup_failed = True
+            log.exception("note storage cleanup failed after chunk indexing error")
+        if cleanup_failed:
+            raise HTTPException(
+                status_code=502,
+                detail="Note indexing failed and cleanup was incomplete",
+            ) from exc
+        raise
     return {
         "id": note["id"],
         "filename": filename,
         "extracted_chars": len(text),
+        "chunk_count": len(chunks),
         "created_at": note["created_at"],
     }
 

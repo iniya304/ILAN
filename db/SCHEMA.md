@@ -7,6 +7,7 @@ Migrations, applied in order in the Supabase SQL Editor (later: `supabase/migrat
 3. `04_backend_settings_audit.sql`: preserve the acting parent when the service-role API writes duration settings
 4. `05_session_syllabus_notes.sql`: session syllabus and session-linked extracted note text
 5. `06_monitoring_alerts.sql`: parent-managed blocked domains, violation counts, and missed-heartbeat alerts
+6. `07_note_chunks.sql`: heading-aware chunks and vector-ready storage for uploaded notes
 
 ```mermaid
 erDiagram
@@ -21,6 +22,7 @@ erDiagram
   TOPICS ||--o{ SESSION_TOPICS : "appears in"
   PROFILES ||--o{ TOPICS : studies
   PROFILES ||--o{ NOTES : uploads
+  NOTES ||--o{ NOTE_CHUNKS : indexes
   PROFILES ||--o{ SITE_RULES : configures
   PROFILES ||--o{ SESSION_ALERTS : receives
   PROFILES ||--o{ EXPORT_JOBS : "data of"
@@ -45,11 +47,12 @@ erDiagram
 `events` BRIN on `created_at` (purge), `quiz_attempts(child_id, created_at desc)`,
 `quiz_attempts(session_id)`, `notes(child_id, created_at desc)`, `export_jobs(child_id, created_at desc)`,
 `audit_log(child_id, created_at desc)`, `session_topics(topic_id)`, unique `topics(child_id, lower(name))`.
+`note_chunks(child_id, note_id)` and a partial HNSW cosine index over non-null `note_chunks.embedding`.
 Primary-key and unique constraints are indexed by Postgres automatically; plain foreign keys are not.
 
 ## Tables still to add (with the feature that needs them)
 
-- RAG stage: `note_chunks` (text + `pgvector` embedding), `quiz_questions`, and a `question_chunks` junction (a question cites many chunks; a chunk supports many questions).
+- RAG stage: `quiz_questions` and a `question_chunks` junction (a question cites many chunks; a chunk supports many questions). `note_chunks` is added in migration 07; embeddings remain nullable until the model integration is configured.
 - Rewards: `points_ledger`, `rewards`, `badges`.
 - Reports: `daily_reports`. Adaptive quizzing: `topic_mastery` (child, topic).
 - Parent deletion with 7-day grace: `deletion_requests`.
