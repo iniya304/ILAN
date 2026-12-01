@@ -43,37 +43,47 @@ async function refreshAccessToken(config, tokens) {
   return renewed;
 }
 
-async function sendApiEvent(config, tokens, sessionId, type, payload) {
+async function authenticatedFetch(config, tokens, url, options) {
   let activeTokens = tokens;
-  let response = await fetch(apiUrl(config, "/events"), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${activeTokens.accessToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ session_id: sessionId, type, payload }),
-  });
+  const request = () =>
+    fetch(url, {
+      ...options,
+      headers: {
+        ...options.headers,
+        Authorization: `Bearer ${activeTokens.accessToken}`,
+      },
+    });
+  let response = await request();
   if (response.status === 401) {
     activeTokens = await refreshAccessToken(config, activeTokens);
-    response = await fetch(apiUrl(config, "/events"), {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${activeTokens.accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ session_id: sessionId, type, payload }),
-    });
+    response = await request();
   }
+  return { response, tokens: activeTokens };
+}
+
+async function sendApiEvent(config, tokens, sessionId, type, payload) {
+  const { response, tokens: updatedTokens } = await authenticatedFetch(
+    config,
+    tokens,
+    apiUrl(config, "/events"),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, type, payload }),
+    },
+  );
   if (!response.ok) {
     const result = await response.json().catch(() => ({}));
-    throw new Error(result.detail || `Event request failed (${response.status}).`);
+    const error = new Error(result.detail || `Event request failed (${response.status}).`);
+    error.status = response.status;
+    throw error;
   }
-  return activeTokens;
+  return updatedTokens;
 }
 
 async function recordEvent(type, payload) {
   const { state, config, tokens } = await getState();
-  if (!state || !config || !tokens) return;
+  if (!state || state.status !== "active" || !config || !tokens) return;
 
   try {
     const updatedTokens = await sendApiEvent(config, tokens, state.sessionId, type, payload);
@@ -84,9 +94,22 @@ async function recordEvent(type, payload) {
       [TOKEN_KEY]: updatedTokens,
     });
   } catch (error) {
-    await chrome.storage.session.set({
-      [STATE_KEY]: { ...state, lastError: error.message || "Event request failed." },
-    });
+    if (error.status === 409) {
+      const completed = error.message === "Study duration has elapsed";
+      await chrome.storage.session.set({
+        [STATE_KEY]: {
+          ...state,
+          status: completed ? "completed" : "ended",
+          endedAt: new Date().toISOString(),
+          lastError: null,
+        },
+      });
+      await chrome.alarms.clear(HEARTBEAT_ALARM);
+    } else {
+      await chrome.storage.session.set({
+        [STATE_KEY]: { ...state, lastError: error.message || "Event request failed." },
+      });
+    }
   }
 }
 
@@ -124,6 +147,7 @@ async function startSession({ config, tokens }) {
       sessionId: result.id,
       startedAt: result.started_at,
       plannedMinutes: result.planned_minutes,
+      status: "active",
       lastHeartbeatAt: null,
       lastError: null,
     },
@@ -138,11 +162,55 @@ async function startSession({ config, tokens }) {
   return { ok: true, state };
 }
 
+async function endSession() {
+  const { state, config, tokens } = await getState();
+  if (!state || state.status !== "active" || !config || !tokens) {
+    throw new Error("No active session to end.");
+  }
+
+  const { response, tokens: updatedTokens } = await authenticatedFetch(
+    config,
+    tokens,
+    apiUrl(config, "/sessions/end"),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: state.sessionId }),
+    },
+  );
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(result.detail || `Could not end session (${response.status}).`);
+  }
+
+  const endedState = {
+    ...state,
+    status: result.status,
+    endedAt: result.ended_at,
+    lastError: null,
+  };
+  await chrome.storage.session.set({ [STATE_KEY]: endedState, [TOKEN_KEY]: updatedTokens });
+  await chrome.alarms.clear(HEARTBEAT_ALARM);
+  return { ok: true, state: endedState };
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === "start_session") {
     startSession(message)
       .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, error: error.message || "Could not start session." }));
+    return true;
+  }
+  if (message.type === "end_session") {
+    endSession()
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, error: error.message || "Could not end session." }));
+    return true;
+  }
+  if (message.type === "clear_session") {
+    chrome.storage.session.remove(STATE_KEY)
+      .then(() => sendResponse({ ok: true }))
+      .catch((error) => sendResponse({ ok: false, error: error.message || "Could not clear session." }));
     return true;
   }
   if (message.type === "get_status") {

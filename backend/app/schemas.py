@@ -55,6 +55,16 @@ class SessionOut(BaseModel):
     started_at: datetime
 
 
+class SessionEndIn(StrictModel):
+    session_id: UUID
+
+
+class SessionEndOut(BaseModel):
+    id: UUID
+    status: Literal["completed", "abandoned"]
+    ended_at: datetime
+
+
 class SyllabusIn(StrictModel):
     session_id: UUID
     topics: str = Field(min_length=1, max_length=2000)

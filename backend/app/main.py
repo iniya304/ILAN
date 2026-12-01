@@ -2,6 +2,7 @@ import logging
 import secrets
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -10,7 +11,7 @@ from fastapi.responses import JSONResponse
 
 from . import admin, db
 from .config import get_settings
-from .schemas import EventIn, MemberCreate, MemberCreated, SessionOut
+from .schemas import EventIn, MemberCreate, MemberCreated, SessionEndIn, SessionEndOut, SessionOut
 from .security import AuthUser, ip_rate_limit, require_role, user_rate_limit
 
 settings = get_settings()
@@ -72,23 +73,168 @@ async def health():
     return {"status": "ok"}
 
 
+def _session_datetime(value: str | datetime) -> datetime:
+    try:
+        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError) as exc:
+        log.error("invalid session timestamp")
+        raise HTTPException(status_code=502, detail="Upstream error") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _session_expired(session: dict, now: datetime) -> bool:
+    try:
+        started_at = _session_datetime(session["started_at"])
+        planned_minutes = int(session["planned_minutes"])
+    except (KeyError, TypeError, ValueError) as exc:
+        log.error("invalid session timer data")
+        raise HTTPException(status_code=502, detail="Upstream error") from exc
+    return started_at + timedelta(minutes=planned_minutes) <= now
+
+
+def _used_study_time(sessions: list[dict], window_start: datetime, now: datetime) -> timedelta:
+    used = timedelta()
+    for session in sessions:
+        try:
+            started_at = _session_datetime(session["started_at"])
+            planned_minutes = int(session["planned_minutes"])
+            ended_at = _session_datetime(session["ended_at"]) if session.get("ended_at") else now
+        except (KeyError, TypeError, ValueError) as exc:
+            log.error("invalid session usage data")
+            raise HTTPException(status_code=502, detail="Upstream error") from exc
+        interval_start = max(started_at, window_start)
+        interval_end = min(ended_at, now, started_at + timedelta(minutes=planned_minutes))
+        if interval_end > interval_start:
+            used += interval_end - interval_start
+    return used
+
+
+async def _complete_expired_session(child_id: str, session_id: str, ended_at: datetime) -> None:
+    rows = await db.update(
+        "sessions",
+        {"id": f"eq.{session_id}", "child_id": f"eq.{child_id}", "status": "eq.active"},
+        {"status": "completed", "ended_at": ended_at.isoformat()},
+    )
+    if rows:
+        await db.insert(
+            "audit_log",
+            {
+                "actor_id": child_id,
+                "child_id": child_id,
+                "action": "session_completed",
+                "detail": {"session_id": session_id, "reason": "duration_elapsed"},
+            },
+        )
+
+
 @app.post("/sessions/start", response_model=SessionOut, dependencies=[Depends(ip_rate_limit)])
 async def start_session(
     user: AuthUser = Depends(require_role("child")),
     _: None = Depends(user_rate_limit("10/minute")),
 ):
     """Server owns the timer: planned minutes come from the parent's setting, not the client."""
+    now = datetime.now(timezone.utc)
+    active = await db.select_one(
+        "sessions",
+        {
+            "child_id": f"eq.{user.id}",
+            "status": "eq.active",
+            "select": "id,planned_minutes,started_at",
+        },
+    )
+    if active:
+        if not _session_expired(active, now):
+            return active
+        await _complete_expired_session(user.id, active["id"], now)
+
     setting = await db.select_one("study_settings", {"child_id": f"eq.{user.id}", "select": "duration_minutes"})
     if not setting:
         raise HTTPException(status_code=409, detail="No study duration set")
-    if await db.select_one("sessions", {"child_id": f"eq.{user.id}", "status": "eq.active", "select": "id"}):
-        raise HTTPException(status_code=409, detail="A session is already active")
+    window_start = now - timedelta(hours=24)
+    recent_sessions = await db.select_many(
+        "sessions",
+        {
+            "child_id": f"eq.{user.id}",
+            "started_at": f"gte.{window_start.isoformat()}",
+            "select": "started_at,ended_at,planned_minutes",
+            "limit": "1000",
+        },
+    )
+    if len(recent_sessions) == 1000:
+        raise HTTPException(status_code=409, detail="Too many sessions in the last 24 hours")
+    used = _used_study_time(recent_sessions, window_start, now)
+    remaining_minutes = int((setting["duration_minutes"] * 60 - used.total_seconds()) // 60)
+    if remaining_minutes < 5:
+        raise HTTPException(status_code=409, detail="Study time for the last 24 hours has been used")
+
     row = await db.insert(
         "sessions",
-        {"child_id": user.id, "planned_minutes": setting["duration_minutes"], "status": "active"},
+        {"child_id": user.id, "planned_minutes": remaining_minutes, "status": "active"},
     )
     await db.insert("audit_log", {"actor_id": user.id, "child_id": user.id, "action": "session_started"})
     return row
+
+
+@app.post(
+    "/sessions/end",
+    response_model=SessionEndOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def end_session(
+    body: SessionEndIn,
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("10/minute")),
+):
+    session = await db.select_one(
+        "sessions",
+        {
+            "id": f"eq.{body.session_id}",
+            "child_id": f"eq.{user.id}",
+            "select": "id,planned_minutes,started_at,status,ended_at",
+        },
+    )
+    if not session:
+        raise HTTPException(status_code=404, detail="Not found")
+    if session["status"] in {"completed", "abandoned"}:
+        return {"id": body.session_id, "status": session["status"], "ended_at": session["ended_at"]}
+    if session["status"] != "active":
+        raise HTTPException(status_code=404, detail="Not found")
+
+    ended_at = datetime.now(timezone.utc)
+    status = "completed" if _session_expired(session, ended_at) else "abandoned"
+    rows = await db.update(
+        "sessions",
+        {
+            "id": f"eq.{body.session_id}",
+            "child_id": f"eq.{user.id}",
+            "status": "eq.active",
+        },
+        {"status": status, "ended_at": ended_at.isoformat()},
+    )
+    if not rows:
+        current = await db.select_one(
+            "sessions",
+            {
+                "id": f"eq.{body.session_id}",
+                "child_id": f"eq.{user.id}",
+                "select": "status,ended_at",
+            },
+        )
+        if current and current["status"] in {"completed", "abandoned"}:
+            return {"id": body.session_id, "status": current["status"], "ended_at": current["ended_at"]}
+        raise HTTPException(status_code=404, detail="Not found")
+    await db.insert(
+        "audit_log",
+        {
+            "actor_id": user.id,
+            "child_id": user.id,
+            "action": "session_" + status,
+            "detail": {"session_id": str(body.session_id), "reason": "child_ended"},
+        },
+    )
+    return {"id": body.session_id, "status": status, "ended_at": ended_at}
 
 
 @app.post("/events", status_code=202, dependencies=[Depends(ip_rate_limit)])
@@ -100,10 +246,20 @@ async def ingest_event(
     # Ownership check: a child can only write to their own active session.
     session = await db.select_one(
         "sessions",
-        {"id": f"eq.{body.session_id}", "child_id": f"eq.{user.id}", "status": "eq.active", "select": "id"},
+        {
+            "id": f"eq.{body.session_id}",
+            "child_id": f"eq.{user.id}",
+            "select": "id,planned_minutes,started_at,status",
+        },
     )
     if not session:
         raise HTTPException(status_code=404, detail="Not found")  # same answer for "not yours" and "missing"
+    if session["status"] != "active":
+        raise HTTPException(status_code=409, detail="Session is no longer active")
+    now = datetime.now(timezone.utc)
+    if _session_expired(session, now):
+        await _complete_expired_session(user.id, str(body.session_id), now)
+        raise HTTPException(status_code=409, detail="Study duration has elapsed")
     await db.insert(
         "events",
         {"child_id": user.id, "session_id": str(body.session_id), "type": body.type, "payload": body.payload},

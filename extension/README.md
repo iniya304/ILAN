@@ -1,6 +1,6 @@
 # ILAN Study Monitor extension
 
-This minimal Manifest V3 extension starts a child session through the FastAPI backend, records HTTP(S) active-tab URL/title changes, and sends a heartbeat every 30 seconds.
+This minimal Manifest V3 extension starts or resumes a child session through the FastAPI backend, records HTTP(S) active-tab URL/title changes, and sends a heartbeat every 30 seconds. The backend enforces the rolling 24-hour study-time budget; expired sessions are completed and early endings are recorded as abandoned.
 
 ## Load locally
 
@@ -12,4 +12,4 @@ This minimal Manifest V3 extension starts a child session through the FastAPI ba
 
 The password is used only for the Supabase sign-in request. Access and refresh tokens and connection settings use `chrome.storage.session`, and are cleared when the browser session ends. The extension requests host access only for the two entered origins. Do not enter a Supabase secret/service-role key.
 
-This slice does not yet include a session-end endpoint, blocklist, or violation handling. The backend currently keeps a session active after it starts; end-session behavior must be added before repeated sessions can be run for the same child.
+This slice does not yet include a blocklist or violation handling.

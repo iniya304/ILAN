@@ -3,6 +3,8 @@ const sessionSection = document.getElementById("session");
 const statusElement = document.getElementById("status");
 const errorElement = document.getElementById("error");
 const startButton = document.getElementById("start");
+const endButton = document.getElementById("end-session");
+const startAnotherButton = document.getElementById("start-another");
 
 function getOrigin(value, field, allowLocalHttp) {
   let url;
@@ -65,14 +67,21 @@ function showStatus(state) {
   }
   connectSection.hidden = true;
   sessionSection.hidden = false;
+  const active = state.status === "active";
   const lines = [
-    "Session active",
+    `Session ${active ? "active" : state.status}`,
     `Planned duration: ${state.plannedMinutes} minutes`,
     `Started: ${new Date(state.startedAt).toLocaleString()}`,
-    `Last heartbeat: ${state.lastHeartbeatAt ? new Date(state.lastHeartbeatAt).toLocaleTimeString() : "waiting"}`,
   ];
+  if (active) {
+    lines.push(`Last heartbeat: ${state.lastHeartbeatAt ? new Date(state.lastHeartbeatAt).toLocaleTimeString() : "waiting"}`);
+  } else if (state.endedAt) {
+    lines.push(`Ended: ${new Date(state.endedAt).toLocaleString()}`);
+  }
   if (state.lastError) lines.push(`Monitoring error: ${state.lastError}`);
   statusElement.textContent = lines.join("\n");
+  endButton.hidden = !active;
+  startAnotherButton.hidden = active;
 }
 
 async function updateStatus() {
@@ -110,6 +119,30 @@ startButton.addEventListener("click", async () => {
   } finally {
     startButton.disabled = false;
   }
+});
+
+endButton.addEventListener("click", async () => {
+  errorElement.textContent = "";
+  endButton.disabled = true;
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "end_session" });
+    if (!response || !response.ok) throw new Error(response?.error || "Could not end session.");
+    showStatus(response.state);
+  } catch (error) {
+    errorElement.textContent = error.message || "Could not end session.";
+  } finally {
+    endButton.disabled = false;
+  }
+});
+
+startAnotherButton.addEventListener("click", async () => {
+  errorElement.textContent = "";
+  const response = await chrome.runtime.sendMessage({ type: "clear_session" });
+  if (!response || !response.ok) {
+    errorElement.textContent = response?.error || "Could not start another session.";
+    return;
+  }
+  showStatus(null);
 });
 
 loadConfig().then(updateStatus).catch((error) => {

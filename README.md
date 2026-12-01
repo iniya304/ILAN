@@ -86,7 +86,7 @@ Privacy principles: monitoring is agreed openly with the student, raw camera fra
 | Database schema, Row Level Security, storage policies | Done and tested |
 | Backend security baseline (auth, roles, rate limits, validation, errors) | Done and tested |
 | Frontend auth helpers (logout, idle timeout) | Written, not yet integrated |
-| Chrome extension: tab tracking, blocklist, violations, heartbeat | In progress |
+| Chrome extension: session start/end, tab tracking, heartbeat | In progress; blocklist and violations pending |
 | Parent dashboard: duration, live status, reports | Planned |
 | Notes upload and RAG pipeline | Planned |
 | Rubric-graded quizzes with follow-up questions | Planned |
