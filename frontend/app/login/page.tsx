@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/auth";
 
@@ -56,6 +57,9 @@ export default function LoginPage() {
         <button className="primary-button" disabled={busy}>
           {busy ? "Signing in…" : "Sign in"}
         </button>
+        <p className="small-muted">
+          New to ILAN? <Link className="auth-link" href="/signup">Create a parent account</Link>
+        </p>
       </form>
     </main>
   );

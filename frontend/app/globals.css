@@ -87,6 +87,8 @@ td { font-size: 13px; }
 .login-card { display: grid; width: min(100%, 420px); gap: 16px; padding: 30px; border: 1px solid var(--line); border-radius: 18px; background: white; box-shadow: 0 12px 40px rgb(15 23 42 / 8%); }
 .login-card h1 { font-size: 30px; }
 .login-card p { margin-bottom: 0; }
+.auth-link { color: var(--blue); font-weight: 700; text-decoration: none; }
+.auth-link:hover { text-decoration: underline; }
 
 @media (max-width: 760px) {
   .page-shell { padding: 18px 14px 32px; }

@@ -146,7 +146,7 @@ From `extension`, run `npm ci` and `npm run build`. In Chrome, load the generate
 
 ### Run the dashboard
 
-Use Node.js 20.9 or newer. Create a parent account in Supabase Auth, then configure the dashboard:
+Use Node.js 20.9 or newer. Configure the dashboard and create the initial parent account at `/signup`. Supabase Auth stores the account; the database's `on_auth_user_created` trigger stores its parent profile. The signup flow never accepts a role from the browser. Add the local dashboard URL (`http://localhost:3000/login`) to the Supabase Auth redirect allowlist if email confirmation is enabled.
 
 ```powershell
 cd ../frontend
@@ -155,7 +155,7 @@ Copy-Item .env.example .env.local
 npm run dev
 ```
 
-Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_API_URL` in `frontend/.env.local`. The backend's `ALLOWED_ORIGINS` must include the dashboard origin (`http://localhost:3000` for local development). The dashboard supports parent sign-in, child accounts, duration settings, blocklist management, family session/alert viewing, and session/quiz-score history. It does not yet include daily reports, export/deletion, or email/push delivery.
+Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_API_URL` in `frontend/.env.local`. Enable email signups in Supabase Auth if needed. The backend's `ALLOWED_ORIGINS` must include the dashboard origin (`http://localhost:3000` for local development). The dashboard supports parent registration/sign-in, child accounts, duration settings, blocklist management, family session/alert viewing, and session/quiz-score history. It does not yet include daily reports, export/deletion, or email/push delivery.
 
 ## Project structure
 
