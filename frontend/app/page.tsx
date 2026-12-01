@@ -30,6 +30,16 @@ type SessionHistory = {
   syllabus_text: string | null;
 };
 type QuizHistory = { id: string; session_id: string | null; score: number | null; created_at: string };
+type NoteProcessingConsent = {
+  policy_version: string;
+  actor_consented: boolean;
+  child_consented: boolean;
+  child_consented_at: string | null;
+  parent_consented: boolean;
+  parent_consented_at: string | null;
+  enabled: boolean;
+};
+type ParentConsentState = { childId: string; consent: NoteProcessingConsent };
 type Rule = { id: string; domain: string };
 type Overview = {
   child: Child;
@@ -64,6 +74,8 @@ export default function DashboardPage() {
   const [selectedId, setSelectedId] = useState("");
   const selectedIdRef = useRef("");
   const [overview, setOverview] = useState<Overview | null>(null);
+  const [parentConsent, setParentConsent] = useState<ParentConsentState | null>(null);
+  const [childConsent, setChildConsent] = useState<NoteProcessingConsent | null>(null);
   const [duration, setDuration] = useState("45");
   const [newDomain, setNewDomain] = useState("");
   const [memberEmail, setMemberEmail] = useState("");
@@ -148,6 +160,43 @@ export default function DashboardPage() {
       window.clearInterval(timer);
     };
   }, [selectedId]);
+
+  useEffect(() => {
+    if (role !== "parent" || !selectedId) return;
+    let active = true;
+    async function loadConsent() {
+      try {
+        const response = await apiFetch(`/children/${selectedId}/note-processing-consent`);
+        if (!response.ok) throw new Error(await responseError(response));
+        if (active) {
+          setParentConsent({
+            childId: selectedId,
+            consent: (await response.json()) as NoteProcessingConsent,
+          });
+        }
+      } catch (reason) {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load consent status.");
+      }
+    }
+    void loadConsent();
+    return () => { active = false; };
+  }, [role, selectedId]);
+
+  useEffect(() => {
+    if (role !== "child") return;
+    let active = true;
+    async function loadConsent() {
+      try {
+        const response = await apiFetch("/me/note-processing-consent");
+        if (!response.ok) throw new Error(await responseError(response));
+        if (active) setChildConsent((await response.json()) as NoteProcessingConsent);
+      } catch (reason) {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load consent status.");
+      }
+    }
+    void loadConsent();
+    return () => { active = false; };
+  }, [role]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 1_000);
@@ -248,12 +297,68 @@ export default function DashboardPage() {
     setOverview((await response.json()) as Overview);
   }
 
+  async function changeParentConsent(consented: boolean) {
+    if (!selectedId) return;
+    const childId = selectedId;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await apiFetch(`/children/${childId}/note-processing-consent`, {
+        method: "POST",
+        body: JSON.stringify({ consented }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      setParentConsent({
+        childId,
+        consent: (await response.json()) as NoteProcessingConsent,
+      });
+      setNotice(consented ? "Parent consent recorded." : "Parent consent withdrawn.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not update consent.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeChildConsent(consented: boolean) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await apiFetch("/me/note-processing-consent", {
+        method: "POST",
+        body: JSON.stringify({ consented }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      setChildConsent((await response.json()) as NoteProcessingConsent);
+      setNotice(consented ? "Your consent is recorded." : "Your consent has been withdrawn.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not update consent.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (loading) return <main className="page-shell"><p className="muted">Loading ILAN…</p></main>;
   if (role === "child") {
     return (
       <main className="page-shell">
         <header className="topbar"><Link className="brand" href="/">ILAN</Link><button className="quiet-button" onClick={() => void signOutAndRedirect()}>Sign out</button></header>
         <section className="panel"><h1>Use the ILAN extension</h1><p className="muted">The browser extension is where study sessions are started and monitored.</p></section>
+        {error && <p className="error banner" role="alert">{error}</p>}
+        {notice && <p className="success banner" role="status">{notice}</p>}
+        <section className="panel">
+          <p className="eyebrow">PRIVACY CHOICE</p>
+          <h2>AI quiz processing</h2>
+          <p className="muted">The planned quiz feature may send selected excerpts from your notes to Anthropic to create and grade questions. No note excerpts are sent by this consent page, and the quiz feature is not available yet. Processing will require both your consent and a linked parent&apos;s consent.</p>
+          <p>Your consent: <strong>{childConsent?.actor_consented ? "Granted" : "Not granted"}</strong></p>
+          <p>Parent consent: <strong>{childConsent?.parent_consented ? "Granted" : "Not granted"}</strong></p>
+          <p>Consent gate: <strong>{childConsent?.enabled ? "Both consents recorded" : "Waiting for both consents"}</strong></p>
+          <button className="primary-button" disabled={busy || !childConsent} onClick={() => void changeChildConsent(!childConsent?.actor_consented)}>
+            {busy ? "Saving…" : childConsent?.actor_consented ? "Withdraw my consent" : "Give my consent"}
+          </button>
+        </section>
       </main>
     );
   }
@@ -386,6 +491,20 @@ export default function DashboardPage() {
                 <label>Minutes per rolling 24 hours<input type="number" min={5} max={480} value={duration} onChange={(event) => setDuration(event.target.value)} required /></label>
                 <button className="primary-button" disabled={busy}>Save duration</button>
               </form>
+            </section>
+          )}
+
+          {canManage && (
+            <section className="panel">
+              <p className="eyebrow">PRIVACY CHOICE</p>
+              <h2>AI quiz processing</h2>
+              <p className="muted">The planned quiz feature may send selected excerpts from this child&apos;s notes to Anthropic to create and grade questions. No note excerpts are sent by this consent page, and the quiz feature is not available yet. Processing will require this parent&apos;s consent and the child&apos;s consent.</p>
+              <p>Your consent (this parent account): <strong>{parentConsent?.childId === selectedId && parentConsent.consent.actor_consented ? "Granted" : "Not granted"}</strong></p>
+              <p>Child consent: <strong>{parentConsent?.childId === selectedId && parentConsent.consent.child_consented ? "Granted" : "Not granted"}</strong></p>
+              <p>Consent gate: <strong>{parentConsent?.childId === selectedId && parentConsent.consent.enabled ? "Both consents recorded" : "Waiting for both consents"}</strong></p>
+              <button className="primary-button" disabled={busy || parentConsent?.childId !== selectedId} onClick={() => void changeParentConsent(!(parentConsent?.childId === selectedId && parentConsent.consent.actor_consented))}>
+                {busy ? "Saving…" : parentConsent?.childId === selectedId && parentConsent.consent.actor_consented ? "Withdraw parent consent" : "Give parent consent"}
+              </button>
             </section>
           )}
 

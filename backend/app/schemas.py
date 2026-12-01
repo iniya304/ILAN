@@ -148,6 +148,20 @@ class NoteSearchOut(BaseModel):
     chunks: list[RetrievedNoteChunkOut]
 
 
+class NoteProcessingConsentIn(StrictModel):
+    consented: bool
+
+
+class NoteProcessingConsentOut(BaseModel):
+    policy_version: str
+    actor_consented: bool
+    child_consented: bool
+    child_consented_at: datetime | None
+    parent_consented: bool
+    parent_consented_at: datetime | None
+    enabled: bool
+
+
 class SiteRuleIn(StrictModel):
     domain: str = Field(min_length=1, max_length=253)
 

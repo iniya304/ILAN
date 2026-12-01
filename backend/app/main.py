@@ -35,6 +35,8 @@ from .schemas import (
     MAX_EXTRACTED_CHARS,
     MAX_PDF_PAGES,
     MAX_UPLOAD_BYTES,
+    NoteProcessingConsentIn,
+    NoteProcessingConsentOut,
     NoteSearchIn,
     NoteSearchOut,
     NoteUploadOut,
@@ -62,6 +64,7 @@ MAX_SESSION_NOTE_CHUNKS = 1000
 MAX_OCR_PAGES = 20
 MAX_OCR_PIXELS = 16_000_000
 OCR_TIMEOUT_SECONDS = 10
+NOTE_PROCESSING_POLICY_VERSION = "anthropic-note-processing-v1"
 
 
 @asynccontextmanager
@@ -168,6 +171,87 @@ async def _require_family_child(user: AuthUser, child_id: uuid.UUID) -> None:
         raise HTTPException(status_code=404, detail="Not found")
 
 
+async def _note_processing_consent_state(
+    child_id: uuid.UUID,
+    actor_id: str,
+    actor_role: str,
+) -> dict:
+    parent_links = await db.select_many(
+        "family_links",
+        {
+            "member_id": f"eq.{child_id}",
+            "member_role": "eq.child",
+            "select": "parent_id",
+            "limit": "1000",
+        },
+    )
+    parent_ids = {row["parent_id"] for row in parent_links}
+    records = await db.select_many(
+        "note_processing_consents",
+        {
+            "child_id": f"eq.{child_id}",
+            "select": "actor_id,actor_role,consented,policy_version,updated_at",
+            "limit": "1000",
+        },
+    )
+    current_records = {
+        row["actor_id"]: row
+        for row in records
+        if row["policy_version"] == NOTE_PROCESSING_POLICY_VERSION
+    }
+    child_record = current_records.get(str(child_id))
+    parent_records = [
+        row
+        for parent_id, row in current_records.items()
+        if parent_id in parent_ids and row["actor_role"] == "parent" and row["consented"]
+    ]
+    parent_consented_at = max(
+        (row["updated_at"] for row in parent_records),
+        key=_session_datetime,
+        default=None,
+    )
+    child_consented = bool(
+        child_record
+        and child_record["actor_role"] == "child"
+        and child_record["consented"]
+    )
+    child_consented_at = child_record["updated_at"] if child_consented else None
+    actor_record = current_records.get(actor_id)
+    actor_consented = bool(
+        actor_record
+        and actor_record["actor_role"] == actor_role
+        and actor_record["consented"]
+    )
+    parent_consented = bool(parent_records)
+    return {
+        "policy_version": NOTE_PROCESSING_POLICY_VERSION,
+        "actor_consented": actor_consented,
+        "child_consented": child_consented,
+        "child_consented_at": child_consented_at,
+        "parent_consented": parent_consented,
+        "parent_consented_at": parent_consented_at,
+        "enabled": child_consented and parent_consented,
+    }
+
+
+async def _set_note_processing_consent(
+    child_id: uuid.UUID,
+    user: AuthUser,
+    consented: bool,
+) -> dict:
+    await db.upsert(
+        "note_processing_consents",
+        {
+            "child_id": str(child_id),
+            "actor_id": user.id,
+            "actor_role": user.role,
+            "consented": consented,
+            "policy_version": NOTE_PROCESSING_POLICY_VERSION,
+        },
+    )
+    return await _note_processing_consent_state(child_id, user.id, user.role)
+
+
 @app.get("/children", response_model=list[DashboardChildOut], dependencies=[Depends(ip_rate_limit)])
 async def list_dashboard_children(
     user: AuthUser = Depends(require_role("parent", "sibling_viewer")),
@@ -227,6 +311,62 @@ async def list_dashboard_children(
         }
         for profile in profiles
     ]
+
+
+@app.get(
+    "/children/{child_id}/note-processing-consent",
+    response_model=NoteProcessingConsentOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_parent_note_processing_consent(
+    child_id: uuid.UUID,
+    user: AuthUser = Depends(require_role("parent")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    await _require_parent_child(user.id, child_id)
+    return await _note_processing_consent_state(child_id, user.id, user.role)
+
+
+@app.post(
+    "/children/{child_id}/note-processing-consent",
+    response_model=NoteProcessingConsentOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def set_parent_note_processing_consent(
+    child_id: uuid.UUID,
+    body: NoteProcessingConsentIn,
+    user: AuthUser = Depends(require_role("parent")),
+    _: None = Depends(user_rate_limit("10/minute")),
+):
+    await _require_parent_child(user.id, child_id)
+    return await _set_note_processing_consent(child_id, user, body.consented)
+
+
+@app.get(
+    "/me/note-processing-consent",
+    response_model=NoteProcessingConsentOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_child_note_processing_consent(
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    child_id = uuid.UUID(user.id)
+    return await _note_processing_consent_state(child_id, user.id, user.role)
+
+
+@app.post(
+    "/me/note-processing-consent",
+    response_model=NoteProcessingConsentOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def set_child_note_processing_consent(
+    body: NoteProcessingConsentIn,
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("10/minute")),
+):
+    child_id = uuid.UUID(user.id)
+    return await _set_note_processing_consent(child_id, user, body.consented)
 
 
 @app.get(
