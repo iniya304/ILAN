@@ -77,6 +77,8 @@ Built and tested:
 
 How it was verified: backend API and authorization tests live in `backend/tests`; SQL integrity checks live in `db/tests` and require PostgreSQL/Supabase. Live Supabase, load testing, and penetration testing remain unverified. See [`SECURITY.md`](SECURITY.md) for the security mapping and current gaps.
 
+GitHub Actions runs the backend test suite and the dashboard typecheck, lint, and production build on pushes and pull requests to `main`. The build uses placeholder public Supabase configuration and does not verify live authentication or database migrations.
+
 Privacy principles: monitoring is agreed openly with the student, raw camera frames, screenshots and keystroke text are never stored, and raw events are deleted after 60 days. Parent export and deletion workflows are still pending.
 
 ## Roadmap
@@ -155,6 +157,7 @@ extension/      Manifest V3 session monitor
 frontend/app/   Next.js parent/sibling dashboard and sign-in page
 frontend/lib/   Supabase auth, API client, and idle logout
 scripts/        Secret scanner
+.github/        GitHub Actions CI workflow
 SECURITY.md     Security design, key handling, test coverage and gaps
 ```
 
