@@ -50,6 +50,22 @@ async def _call(
     return r.json()
 
 
+async def rpc(function: str, arguments: dict) -> list[dict]:
+    try:
+        r = await client.post(
+            f"{base_url()}/rest/v1/rpc/{quote(function, safe='')}",
+            json=arguments,
+            headers=service_headers(),
+        )
+    except httpx.HTTPError:
+        log.error("database unreachable function=%s", function)
+        raise HTTPException(status_code=503, detail="Service unavailable")
+    if r.status_code >= 400:
+        log.error("database function error function=%s status=%s", function, r.status_code)
+        raise HTTPException(status_code=502, detail="Upstream error")
+    return r.json()
+
+
 async def select_one(table: str, params: dict) -> dict | None:
     rows = await _call("GET", table, params={**params, "limit": "1"})
     return rows[0] if rows else None

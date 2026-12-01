@@ -10,10 +10,20 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from . import admin, db
 from .config import get_settings
-from .rag import chunk_text
+from .rag import (
+    RETRIEVAL_CANDIDATES,
+    chunk_embedding_text,
+    chunk_text,
+    embed_passages,
+    embed_query,
+    format_embedding,
+    hybrid_search,
+    load_tokenizer,
+)
 from .schemas import (
     EventIn,
     ChildOverviewOut,
@@ -24,6 +34,8 @@ from .schemas import (
     MAX_EXTRACTED_CHARS,
     MAX_PDF_PAGES,
     MAX_UPLOAD_BYTES,
+    NoteSearchIn,
+    NoteSearchOut,
     NoteUploadOut,
     SessionEndIn,
     SessionEndOut,
@@ -45,6 +57,7 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("ilan")
 is_prod = settings.environment == "production"
 MAX_SITE_RULES = 100
+MAX_SESSION_NOTE_CHUNKS = 1000
 
 
 @asynccontextmanager
@@ -640,7 +653,12 @@ async def upload_note(
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
     text = _extract_note_text(filename, content)
-    chunks = chunk_text(text)
+    tokenizer = await run_in_threadpool(load_tokenizer)
+    chunks = await run_in_threadpool(chunk_text, text, tokenizer)
+    embeddings = await run_in_threadpool(
+        embed_passages,
+        [chunk_embedding_text(chunk) for chunk in chunks],
+    )
     suffix = PurePosixPath(filename).suffix.lower()
     content_type = {
         ".pdf": "application/pdf",
@@ -685,8 +703,9 @@ async def upload_note(
                     "content": chunk.content,
                     "heading": chunk.heading,
                     "token_count": chunk.token_count,
+                    "embedding": format_embedding(embedding),
                 }
-                for chunk in chunks
+                for chunk, embedding in zip(chunks, embeddings, strict=True)
             ],
         )
     except Exception as exc:
@@ -717,6 +736,45 @@ async def upload_note(
         "chunk_count": len(chunks),
         "created_at": note["created_at"],
     }
+
+
+@app.post(
+    "/sessions/{session_id}/notes/search",
+    response_model=NoteSearchOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def search_session_notes(
+    session_id: uuid.UUID,
+    body: NoteSearchIn,
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("20/minute")),
+):
+    await _active_session_for_child(user.id, session_id)
+    corpus = await db.rpc(
+        "get_session_note_chunk_corpus",
+        {
+            "p_child_id": user.id,
+            "p_session_id": str(session_id),
+            "p_limit": MAX_SESSION_NOTE_CHUNKS,
+        },
+    )
+    if corpus and corpus[0]["total_count"] > MAX_SESSION_NOTE_CHUNKS:
+        raise HTTPException(status_code=409, detail="Too many note chunks for one search")
+    if not corpus:
+        return {"chunks": []}
+
+    query_embedding = await run_in_threadpool(embed_query, body.query)
+    dense_chunks = await db.rpc(
+        "search_note_chunks",
+        {
+            "p_child_id": user.id,
+            "p_session_id": str(session_id),
+            "p_embedding": format_embedding(query_embedding),
+            "p_limit": RETRIEVAL_CANDIDATES,
+        },
+    )
+    results = await run_in_threadpool(hybrid_search, body.query, dense_chunks, corpus)
+    return {"chunks": results}
 
 
 @app.post(

@@ -8,6 +8,7 @@ Migrations, applied in order in the Supabase SQL Editor (later: `supabase/migrat
 4. `05_session_syllabus_notes.sql`: session syllabus and session-linked extracted note text
 5. `06_monitoring_alerts.sql`: parent-managed blocked domains, violation counts, and missed-heartbeat alerts
 6. `07_note_chunks.sql`: heading-aware chunks and vector-ready storage for uploaded notes
+7. `08_note_retrieval.sql`: service-role-only RPCs for session-scoped corpus and dense retrieval
 
 ```mermaid
 erDiagram
@@ -52,7 +53,7 @@ Primary-key and unique constraints are indexed by Postgres automatically; plain 
 
 ## Tables still to add (with the feature that needs them)
 
-- RAG stage: `quiz_questions` and a `question_chunks` junction (a question cites many chunks; a chunk supports many questions). `note_chunks` is added in migration 07; embeddings remain nullable until the model integration is configured.
+- RAG stage: `quiz_questions` and a `question_chunks` junction (a question cites many chunks; a chunk supports many questions). Migrations 07-08 add indexed note chunks and session-scoped retrieval. The embedding column remains nullable for legacy or not-yet-indexed rows.
 - Rewards: `points_ledger`, `rewards`, `badges`.
 - Reports: `daily_reports`. Adaptive quizzing: `topic_mastery` (child, topic).
 - Parent deletion with 7-day grace: `deletion_requests`.

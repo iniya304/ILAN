@@ -21,7 +21,7 @@ Parental-control tools such as Google Family Link, Qustodio and Freedom block si
 1. The parent sets the daily study duration. Only the parent can change it, and the database enforces that rule.
 2. The student starts a session and states today's syllabus. The server starts and owns the timer.
 3. The extension tracks active tabs and sends heartbeats. Parent-configured blocked domains are stopped; the first two reported attempts warn the child, and the third creates a parent alert record.
-4. The student can upload PDF, text, or Markdown notes. Originals are stored privately, text is extracted, and heading-aware 400-whitespace-token chunks with 50-token overlap are persisted. Embedding generation and retrieval are still planned; these initial chunk sizes have not been evaluated.
+4. The student can upload PDF, text, or Markdown notes. Originals are stored privately; text is extracted, split into heading-aware 400-model-token chunks with 50-token overlap, and embedded locally with BGE-small. A child can retrieve the current session's notes with pgvector, BM25, reciprocal-rank fusion, and BGE reranking; retrieval quality has not yet been evaluated.
 5. RAG-generated MCQs, descriptive questions, rubrics, and follow-ups are planned.
 6. Parent reports, email/push delivery, export, and deletion workflows are planned.
 
@@ -60,7 +60,7 @@ flowchart LR
 
 ## RAG pipeline (design)
 
-Notes go through PyMuPDF (or Tesseract for scans), heading-aware chunking, and `bge-small-en-v1.5` embeddings stored in `pgvector`. Retrieval fuses dense search and BM25 with Reciprocal Rank Fusion, then a cross-encoder reranker keeps the top passages. Claude writes each question with a rubric and cited source chunks, and a second verifier pass drops any question whose rubric is not supported by its cited passage. Grading checks each rubric point against the student's answer and quotes the evidence.
+Text-based notes are split with the BGE tokenizer and embedded locally using `BAAI/bge-small-en-v1.5`; normalized 384-dimensional vectors are stored with their chunks in `pgvector`. The tokenizer and embedding/reranker assets download from Hugging Face when first needed; uploaded note content is not sent to Hugging Face. Session-scoped retrieval uses dense pgvector search and BM25, fuses ranks with reciprocal rank fusion, then reranks the top 20 candidates to return 5. Question generation, verification, grading, and retrieval evaluation remain pending.
 
 ## Security and privacy by design
 
@@ -91,8 +91,8 @@ Privacy principles: monitoring is agreed openly with the student, raw camera fra
 | Frontend auth helpers (logout, idle timeout) | Integrated in the dashboard |
 | Chrome extension: session start/end, tab tracking, heartbeat, blocklist | Implemented; external alert delivery pending |
 | Notes upload and text extraction | Implemented; scanned-PDF OCR pending |
-| Note chunking and vector-ready schema | Implemented; embeddings and retrieval pending |
-| RAG retrieval, quizzes, and grading | Planned |
+| Note chunking, local embeddings, hybrid retrieval, and reranking | Implemented; retrieval evaluation pending |
+| RAG question generation, verification, and grading | Planned |
 | Rubric-graded quizzes with follow-up questions | Planned |
 | Semantic relevance detector | Planned |
 | Authenticity signals (paste, typing rhythm, notes overlap) | Planned |
@@ -131,9 +131,10 @@ python -m pytest tests          # backend tests
 
 1. Create a Supabase project and copy its URL, publishable key and secret key.
 2. Copy `backend/.env.example` to `backend/.env` and fill in the values. Never commit `.env`.
-3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, `db/04_backend_settings_audit.sql`, `db/05_session_syllabus_notes.sql`, `db/06_monitoring_alerts.sql`, and `db/07_note_chunks.sql`, then create a **private** Storage bucket named `notes`.
+3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, `db/04_backend_settings_audit.sql`, `db/05_session_syllabus_notes.sql`, `db/06_monitoring_alerts.sql`, `db/07_note_chunks.sql`, and `db/08_note_retrieval.sql`, then create a **private** Storage bucket named `notes`.
 4. Enable `pg_cron` and schedule `public.create_missed_heartbeat_alerts()` and `public.purge_old_events(60)` as documented in `db/06_monitoring_alerts.sql` and `db/02_integrity_indexes_retention.sql`.
-5. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
+5. Download the local embedding and reranker assets once: `python -m scripts.download_models` (run from `backend`; requires internet access to Hugging Face).
+6. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
 
 ### Run the dashboard
 
@@ -151,7 +152,7 @@ Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLI
 ## Project structure
 
 ```
-backend/        FastAPI app (auth, roles, rate limits, validation) and tests
+backend/        FastAPI app (auth, roles, rate limits, RAG) and tests
 db/             Migrations (schema, Row Level Security, integrity, retention), design notes in SCHEMA.md, and database tests
 extension/      Manifest V3 session monitor
 frontend/app/   Next.js parent/sibling dashboard and sign-in page

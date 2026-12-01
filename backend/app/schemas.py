@@ -125,6 +125,29 @@ class NoteUploadOut(BaseModel):
     created_at: datetime
 
 
+class NoteSearchIn(StrictModel):
+    query: str = Field(min_length=1, max_length=300)
+
+    @field_validator("query")
+    @classmethod
+    def _clean_query(cls, value: str) -> str:
+        value = clean_text(value)
+        if not value:
+            raise ValueError("query is empty")
+        return value
+
+
+class RetrievedNoteChunkOut(BaseModel):
+    note_id: UUID
+    chunk_index: int
+    heading: str | None
+    content: str
+
+
+class NoteSearchOut(BaseModel):
+    chunks: list[RetrievedNoteChunkOut]
+
+
 class SiteRuleIn(StrictModel):
     domain: str = Field(min_length=1, max_length=253)
 
