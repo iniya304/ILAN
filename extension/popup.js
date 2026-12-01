@@ -74,6 +74,7 @@ function showStatus(state) {
     `Started: ${new Date(state.startedAt).toLocaleString()}`,
   ];
   if (state.syllabusText) lines.push(`Syllabus: ${state.syllabusText}`);
+  if (state.lastViolationWarning) lines.push(state.lastViolationWarning);
   if (active) {
     lines.push(`Last heartbeat: ${state.lastHeartbeatAt ? new Date(state.lastHeartbeatAt).toLocaleTimeString() : "waiting"}`);
   } else if (state.endedAt) {

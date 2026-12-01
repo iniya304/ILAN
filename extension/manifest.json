@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "ILAN Study Monitor",
   "version": "0.1.0",
-  "description": "Tracks active tabs and session heartbeats during an ILAN study session.",
-  "permissions": ["alarms", "storage", "tabs"],
+  "description": "Tracks study sessions and enforces a parent-configured site blocklist.",
+  "permissions": ["alarms", "declarativeNetRequest", "storage", "tabs", "webNavigation"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js"

@@ -6,6 +6,7 @@ Migrations, applied in order in the Supabase SQL Editor (later: `supabase/migrat
 2. `02_integrity_indexes_retention.sql`: integrity constraints, topics junction, indexes, 60-day purge
 3. `04_backend_settings_audit.sql`: preserve the acting parent when the service-role API writes duration settings
 4. `05_session_syllabus_notes.sql`: session syllabus and session-linked extracted note text
+5. `06_monitoring_alerts.sql`: parent-managed blocked domains, violation counts, and missed-heartbeat alerts
 
 ```mermaid
 erDiagram
@@ -16,9 +17,12 @@ erDiagram
   SESSIONS ||--o{ EVENTS : logs
   SESSIONS ||--o{ QUIZ_ATTEMPTS : "may have"
   SESSIONS ||--o{ SESSION_TOPICS : covers
+  SESSIONS ||--o{ SESSION_ALERTS : triggers
   TOPICS ||--o{ SESSION_TOPICS : "appears in"
   PROFILES ||--o{ TOPICS : studies
   PROFILES ||--o{ NOTES : uploads
+  PROFILES ||--o{ SITE_RULES : configures
+  PROFILES ||--o{ SESSION_ALERTS : receives
   PROFILES ||--o{ EXPORT_JOBS : "data of"
 ```
 
@@ -49,7 +53,7 @@ Primary-key and unique constraints are indexed by Postgres automatically; plain 
 - Rewards: `points_ledger`, `rewards`, `badges`.
 - Reports: `daily_reports`. Adaptive quizzing: `topic_mastery` (child, topic).
 - Parent deletion with 7-day grace: `deletion_requests`.
-- Per-family allow/block rules: `site_rules`.
+- Family-configured block domains: `site_rules` (implemented in migration 06).
 
 ## Migration plan
 

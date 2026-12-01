@@ -1,6 +1,6 @@
 # ILAN Study Monitor extension
 
-This minimal Manifest V3 extension starts or resumes a child session through the FastAPI backend, records HTTP(S) active-tab URL/title changes, and sends a heartbeat every 30 seconds. The backend enforces the rolling 24-hour study-time budget; expired sessions are completed and early endings are recorded as abandoned.
+This Manifest V3 extension starts or resumes a child session through the FastAPI backend, records HTTP(S) active-tab URL/title changes, and sends a heartbeat every 30 seconds. It applies the child's parent-configured blocked-domain rules during active sessions and reports matching navigation attempts. The backend enforces the rolling 24-hour study-time budget; expired sessions are completed and early endings are recorded as abandoned.
 
 ## Load locally
 
@@ -12,4 +12,4 @@ This minimal Manifest V3 extension starts or resumes a child session through the
 
 The password is used only for the Supabase sign-in request. Access and refresh tokens and connection settings use `chrome.storage.session`, and are cleared when the browser session ends. The extension requests host access only for the two entered origins. Do not enter a Supabase secret/service-role key.
 
-This slice does not yet include a blocklist or violation handling.
+Parents manage domains through the backend's `GET`, `POST`, and `DELETE /children/{child_id}/site-rules` endpoints. Rule changes take effect when the next session starts. The first two reported attempts show a child warning; the third creates a parent alert record. Parent dashboard display and email/push delivery are not implemented yet. Missed-heartbeat alerts require the `pg_cron` schedule documented in `db/06_monitoring_alerts.sql`.

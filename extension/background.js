@@ -78,7 +78,49 @@ async function sendApiEvent(config, tokens, sessionId, type, payload) {
     error.status = response.status;
     throw error;
   }
-  return updatedTokens;
+  const result = await response.json().catch(() => ({}));
+  return { tokens: updatedTokens, result };
+}
+
+function findBlockedRule(urlValue, siteRules) {
+  let hostname;
+  try {
+    hostname = new URL(urlValue).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  return siteRules.find(({ domain }) => hostname === domain || hostname.endsWith(`.${domain}`)) || null;
+}
+
+async function applySiteRules(siteRules) {
+  const existing = await chrome.declarativeNetRequest.getDynamicRules();
+  const addRules = siteRules.map((rule, index) => ({
+    id: index + 1,
+    priority: 1,
+    action: { type: "block" },
+    condition: {
+      requestDomains: [rule.domain],
+      resourceTypes: ["main_frame"],
+    },
+  }));
+  await chrome.declarativeNetRequest.updateDynamicRules({
+    removeRuleIds: existing.map((rule) => rule.id),
+    addRules,
+  });
+}
+
+async function fetchSiteRules(config, tokens) {
+  const { response, tokens: updatedTokens } = await authenticatedFetch(
+    config,
+    tokens,
+    apiUrl(config, "/site-rules"),
+    { method: "GET" },
+  );
+  const rules = await response.json().catch(() => []);
+  if (!response.ok || !Array.isArray(rules)) {
+    throw new Error("Could not load the parent-configured site blocklist.");
+  }
+  return { rules, tokens: updatedTokens };
 }
 
 async function recordEvent(type, payload) {
@@ -86,9 +128,15 @@ async function recordEvent(type, payload) {
   if (!state || state.status !== "active" || !config || !tokens) return;
 
   try {
-    const updatedTokens = await sendApiEvent(config, tokens, state.sessionId, type, payload);
+    const { tokens: updatedTokens, result } = await sendApiEvent(config, tokens, state.sessionId, type, payload);
     const nextState = { ...state, lastError: null };
     if (type === "heartbeat") nextState.lastHeartbeatAt = new Date().toISOString();
+    if (type === "violation" && Number.isInteger(result.violation_count)) {
+      nextState.violationCount = result.violation_count;
+      nextState.lastViolationWarning = result.violation_count < 3
+        ? `Blocked site warning ${result.violation_count} of 2.`
+        : "Parent alert recorded after the third blocked-site attempt.";
+    }
     await chrome.storage.session.set({
       [STATE_KEY]: nextState,
       [TOKEN_KEY]: updatedTokens,
@@ -105,6 +153,7 @@ async function recordEvent(type, payload) {
         },
       });
       await chrome.alarms.clear(HEARTBEAT_ALARM);
+      await applySiteRules([]);
     } else {
       await chrome.storage.session.set({
         [STATE_KEY]: { ...state, lastError: error.message || "Event request failed." },
@@ -131,18 +180,46 @@ async function recordActiveTab(tabId) {
   }
 }
 
+async function recordBlockedNavigation(details) {
+  const { state } = await getState();
+  if (!state || state.status !== "active") return;
+  const rule = findBlockedRule(details.url, state.siteRules || []);
+  if (!rule) return;
+  await recordEvent("violation", { domain: rule.domain });
+  try {
+    await chrome.tabs.update(details.tabId, { url: chrome.runtime.getURL("blocked.html") });
+  } catch (error) {
+    const { state: currentState } = await getState();
+    if (currentState) {
+      await chrome.storage.session.set({
+        [STATE_KEY]: { ...currentState, lastError: error.message || "Could not show the blocked-site page." },
+      });
+    }
+  }
+}
+
 async function startSession({ config, tokens, syllabusText }) {
   await chrome.storage.session.set({ [CONFIG_KEY]: config, [TOKEN_KEY]: tokens });
-  const response = await fetch(apiUrl(config, "/sessions/start"), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${tokens.accessToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ syllabus_text: syllabusText }),
-  });
+  const siteRuleData = await fetchSiteRules(config, tokens);
+  tokens = siteRuleData.tokens;
+  await applySiteRules(siteRuleData.rules);
+  let response;
+  try {
+    response = await fetch(apiUrl(config, "/sessions/start"), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tokens.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ syllabus_text: syllabusText }),
+    });
+  } catch (error) {
+    await applySiteRules([]);
+    throw error;
+  }
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
+    await applySiteRules([]);
     throw new Error(result.detail || `Could not start session (${response.status}).`);
   }
 
@@ -152,6 +229,9 @@ async function startSession({ config, tokens, syllabusText }) {
       startedAt: result.started_at,
       plannedMinutes: result.planned_minutes,
       syllabusText: result.syllabus_text,
+      siteRules: siteRuleData.rules,
+      violationCount: result.violation_count || 0,
+      lastViolationWarning: null,
       status: "active",
       lastHeartbeatAt: null,
       lastError: null,
@@ -196,6 +276,7 @@ async function endSession() {
   };
   await chrome.storage.session.set({ [STATE_KEY]: endedState, [TOKEN_KEY]: updatedTokens });
   await chrome.alarms.clear(HEARTBEAT_ALARM);
+  await applySiteRules([]);
   return { ok: true, state: endedState };
 }
 
@@ -235,8 +316,20 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (tab.active && (changeInfo.url || changeInfo.title)) recordActiveTab(tabId);
 });
 
+chrome.webNavigation.onBeforeNavigate.addListener((details) => {
+  if (details.frameId === 0 && details.tabId >= 0) recordBlockedNavigation(details);
+});
+
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === HEARTBEAT_ALARM) {
     recordEvent("heartbeat", { client_time: new Date().toISOString() });
   }
 });
+
+async function clearRulesIfNoActiveSession() {
+  const { state } = await getState();
+  if (!state || state.status !== "active") await applySiteRules([]);
+}
+
+chrome.runtime.onStartup.addListener(clearRulesIfNoActiveSession);
+chrome.runtime.onInstalled.addListener(clearRulesIfNoActiveSession);

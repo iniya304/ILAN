@@ -10,10 +10,27 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 def clean_text(value: str) -> str:
     return _CONTROL.sub("", value).strip()
+
+
+def normalize_domain(value: str) -> str:
+    domain = value.strip().rstrip(".").lower()
+    try:
+        domain = domain.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ValueError("invalid domain") from exc
+    labels = domain.split(".")
+    if (
+        len(domain) > 253
+        or len(labels) < 2
+        or any(len(label) > 63 or not _DOMAIN_LABEL.fullmatch(label) for label in labels)
+    ):
+        raise ValueError("invalid domain")
+    return domain
 
 
 class StrictModel(BaseModel):
@@ -46,7 +63,18 @@ class EventIn(StrictModel):
     def _typed_payload(self):
         if self.type == "tab_change":
             self.payload = TabPayload.model_validate(self.payload).model_dump()
+        elif self.type == "violation":
+            self.payload = ViolationPayload.model_validate(self.payload).model_dump()
         return self
+
+
+class ViolationPayload(StrictModel):
+    domain: str = Field(min_length=1, max_length=253)
+
+    @field_validator("domain")
+    @classmethod
+    def _normalize_domain(cls, value: str) -> str:
+        return normalize_domain(value)
 
 
 class SessionOut(BaseModel):
@@ -54,6 +82,7 @@ class SessionOut(BaseModel):
     planned_minutes: int
     started_at: datetime
     syllabus_text: str | None = None
+    violation_count: int = 0
 
 
 class SessionStartIn(StrictModel):
@@ -93,6 +122,30 @@ class NoteUploadOut(BaseModel):
     filename: str
     extracted_chars: int
     created_at: datetime
+
+
+class SiteRuleIn(StrictModel):
+    domain: str = Field(min_length=1, max_length=253)
+
+    @field_validator("domain")
+    @classmethod
+    def _normalize_domain(cls, value: str) -> str:
+        return normalize_domain(value)
+
+
+class SiteRuleOut(BaseModel):
+    id: UUID
+    domain: str
+    created_at: datetime
+
+
+class SessionAlertOut(BaseModel):
+    id: UUID
+    session_id: UUID | None
+    alert_type: Literal["violation_threshold", "missed_heartbeat"]
+    detail: dict
+    created_at: datetime
+    resolved_at: datetime | None
 
 
 class SyllabusIn(StrictModel):

@@ -25,10 +25,14 @@ from .schemas import (
     SessionEndOut,
     SessionOut,
     SessionStartIn,
+    SessionAlertOut,
+    SiteRuleIn,
+    SiteRuleOut,
     StudySettingsIn,
     StudySettingsOut,
     check_upload,
     clean_text,
+    normalize_domain,
 )
 from .security import AuthUser, ip_rate_limit, require_role, user_rate_limit
 
@@ -36,6 +40,7 @@ settings = get_settings()
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("ilan")
 is_prod = settings.environment == "production"
+MAX_SITE_RULES = 100
 
 
 @asynccontextmanager
@@ -54,7 +59,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,  # dashboard origin only; the extension's service worker is not subject to CORS
     allow_origins=settings.allowed_origins,
-    allow_methods=["GET", "POST", "PUT"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
     allow_credentials=False,
 )
@@ -91,6 +96,20 @@ async def health():
     return {"status": "ok"}
 
 
+async def _require_parent_child(parent_id: str, child_id: uuid.UUID) -> None:
+    link = await db.select_one(
+        "family_links",
+        {
+            "parent_id": f"eq.{parent_id}",
+            "member_id": f"eq.{child_id}",
+            "member_role": "eq.child",
+            "select": "member_id",
+        },
+    )
+    if not link:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
 @app.put(
     "/children/{child_id}/study-settings",
     response_model=StudySettingsOut,
@@ -102,24 +121,127 @@ async def set_study_settings(
     user: AuthUser = Depends(require_role("parent")),
     _: None = Depends(user_rate_limit("20/minute")),
 ):
-    link = await db.select_one(
-        "family_links",
-        {
-            "parent_id": f"eq.{user.id}",
-            "member_id": f"eq.{child_id}",
-            "member_role": "eq.child",
-            "select": "member_id",
-        },
-    )
-    if not link:
-        raise HTTPException(status_code=404, detail="Not found")
-
+    await _require_parent_child(user.id, child_id)
     setting = {
         "child_id": str(child_id),
         "duration_minutes": body.duration_minutes,
         "updated_by": user.id,
     }
     return await db.upsert("study_settings", setting)
+
+
+@app.get("/site-rules", response_model=list[SiteRuleOut], dependencies=[Depends(ip_rate_limit)])
+async def get_site_rules(
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("60/minute")),
+):
+    return await db.select_many(
+        "site_rules",
+        {
+            "child_id": f"eq.{user.id}",
+            "select": "id,domain,created_at",
+            "order": "domain.asc",
+            "limit": str(MAX_SITE_RULES),
+        },
+    )
+
+
+@app.get(
+    "/children/{child_id}/site-rules",
+    response_model=list[SiteRuleOut],
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_child_site_rules(
+    child_id: uuid.UUID,
+    user: AuthUser = Depends(require_role("parent")),
+    _: None = Depends(user_rate_limit("60/minute")),
+):
+    await _require_parent_child(user.id, child_id)
+    return await db.select_many(
+        "site_rules",
+        {
+            "child_id": f"eq.{child_id}",
+            "select": "id,domain,created_at",
+            "order": "domain.asc",
+            "limit": str(MAX_SITE_RULES),
+        },
+    )
+
+
+@app.post(
+    "/children/{child_id}/site-rules",
+    response_model=SiteRuleOut,
+    status_code=201,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def add_child_site_rule(
+    child_id: uuid.UUID,
+    body: SiteRuleIn,
+    user: AuthUser = Depends(require_role("parent")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    await _require_parent_child(user.id, child_id)
+    rules = await db.select_many(
+        "site_rules",
+        {"child_id": f"eq.{child_id}", "select": "id", "limit": str(MAX_SITE_RULES)},
+    )
+    if len(rules) >= MAX_SITE_RULES:
+        raise HTTPException(status_code=409, detail="Site rule limit reached")
+    if await db.select_one(
+        "site_rules",
+        {"child_id": f"eq.{child_id}", "domain": f"eq.{body.domain}", "select": "id"},
+    ):
+        raise HTTPException(status_code=409, detail="Site rule already exists")
+    return await db.insert(
+        "site_rules",
+        {"child_id": str(child_id), "domain": body.domain},
+    )
+
+
+@app.delete(
+    "/children/{child_id}/site-rules/{domain}",
+    status_code=204,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def remove_child_site_rule(
+    child_id: uuid.UUID,
+    domain: str,
+    user: AuthUser = Depends(require_role("parent")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    await _require_parent_child(user.id, child_id)
+    try:
+        normalized_domain = normalize_domain(domain)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid domain") from exc
+    removed = await db.delete(
+        "site_rules",
+        {"child_id": f"eq.{child_id}", "domain": f"eq.{normalized_domain}"},
+    )
+    if not removed:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+@app.get(
+    "/children/{child_id}/alerts",
+    response_model=list[SessionAlertOut],
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_child_alerts(
+    child_id: uuid.UUID,
+    user: AuthUser = Depends(require_role("parent")),
+    _: None = Depends(user_rate_limit("60/minute")),
+):
+    await _require_parent_child(user.id, child_id)
+    return await db.select_many(
+        "session_alerts",
+        {
+            "child_id": f"eq.{child_id}",
+            "select": "id,session_id,alert_type,detail,created_at,resolved_at",
+            "order": "created_at.desc",
+            "limit": "100",
+        },
+    )
 
 
 def _session_datetime(value: str | datetime) -> datetime:
@@ -248,7 +370,7 @@ async def start_session(
         {
             "child_id": f"eq.{user.id}",
             "status": "eq.active",
-            "select": "id,planned_minutes,started_at,syllabus_text",
+            "select": "id,planned_minutes,started_at,syllabus_text,violation_count",
         },
     )
     if active:
@@ -433,10 +555,30 @@ async def ingest_event(
     _: None = Depends(user_rate_limit("120/minute")),
 ):
     await _active_session_for_child(user.id, body.session_id)
+    if body.type == "violation":
+        rules = await db.select_many(
+            "site_rules",
+            {"child_id": f"eq.{user.id}", "select": "domain", "limit": str(MAX_SITE_RULES)},
+        )
+        domain = body.payload["domain"]
+        if not any(domain == rule["domain"] or domain.endswith(f".{rule['domain']}") for rule in rules):
+            raise HTTPException(status_code=422, detail="Violation does not match a configured block rule")
     await db.insert(
         "events",
         {"child_id": user.id, "session_id": str(body.session_id), "type": body.type, "payload": body.payload},
     )
+    if body.type == "violation":
+        session = await db.select_one(
+            "sessions",
+            {"id": f"eq.{body.session_id}", "child_id": f"eq.{user.id}", "select": "violation_count"},
+        )
+        if not session:
+            raise HTTPException(status_code=502, detail="Upstream error")
+        return {
+            "ok": True,
+            "violation_count": session["violation_count"],
+            "parent_alert_created": session["violation_count"] == 3,
+        }
     return {"ok": True}
 
 

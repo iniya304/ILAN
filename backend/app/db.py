@@ -63,6 +63,10 @@ async def update(table: str, params: dict, row: dict) -> list[dict]:
     return await _call("PATCH", table, params=params, json=row)
 
 
+async def delete(table: str, params: dict) -> list[dict]:
+    return await _call("DELETE", table, params=params)
+
+
 async def insert(table: str, row: dict) -> dict:
     return (await _call("POST", table, json=row))[0]
 

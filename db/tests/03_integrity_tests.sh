@@ -37,6 +37,12 @@ run "purge(60) removes only events older than 60 days" postgres $PA "$OLD select
 run "purge logs an audit row"                         postgres $PA "$OLD select public.purge_old_events(60); select action, detail->>'rows_deleted' from audit_log where action='retention_purge';"
 run "purge refuses a 3-day window"                    postgres $PA "select public.purge_old_events(3);"
 run "authenticated cannot call purge"                 authenticated $CA "select public.purge_old_events(60);"
+echo "--- MONITORING ALERTS"
+run "third violation increments count and creates one alert" postgres $PA "insert into events (child_id,session_id,type) select '$CA','$SA','violation' from generate_series(1,3); select (select violation_count=3 from sessions where id='$SA') and (select count(*)=1 from session_alerts where session_id='$SA' and alert_type='violation_threshold');"
+run "missed heartbeat alert resolves after heartbeat resumes" postgres $PA "delete from events where session_id='$SA' and type='heartbeat'; update sessions set started_at=now()-interval '3 minutes' where id='$SA'; select public.create_missed_heartbeat_alerts(); insert into events (child_id,session_id,type,created_at) values ('$CA','$SA','heartbeat',clock_timestamp()+interval '1 second'); select public.create_missed_heartbeat_alerts(); select resolved_at is not null from session_alerts where session_id='$SA' and alert_type='missed_heartbeat';"
+run "parent reads own session alerts"                  postgres $PA "insert into session_alerts (child_id,session_id,alert_type) values ('$CA','$SA','violation_threshold'); set local role authenticated; select count(*) from session_alerts where child_id='$CA';"
+run "child cannot read parent session alerts"          postgres $CA "insert into session_alerts (child_id,session_id,alert_type) values ('$CA','$SA','violation_threshold'); set local role authenticated; select count(*) from session_alerts;"
+run "authenticated cannot run heartbeat alert job"      authenticated $CA "select public.create_missed_heartbeat_alerts();"
 echo "--- INDEXES PRESENT"
 su postgres -c "psql -d t -At" <<'SQL'
 select 'indexes created by 0002: ' || count(*) from pg_indexes where schemaname='public' and indexname in
