@@ -23,10 +23,27 @@ function getOrigin(value, field, allowLocalHttp) {
   return url.origin;
 }
 
-async function requestServerPermissions(apiUrl, supabaseUrl) {
+async function requestServerPermissions(apiUrl, supabaseUrl, semanticEnabled) {
   const origins = [`${apiUrl}/*`, `${supabaseUrl}/*`];
+  if (semanticEnabled) {
+    origins.push(
+      "http://*/*",
+      "https://*/*",
+      "https://huggingface.co/*",
+      "https://hf.co/*",
+      "https://*.hf.co/*",
+      "https://cdn-lfs.huggingface.co/*",
+      "https://cas-bridge.xethub.hf.co/*",
+    );
+  }
   const granted = await chrome.permissions.request({ origins });
-  if (!granted) throw new Error("Allow access to the API and Supabase origins to continue.");
+  if (!granted) {
+    throw new Error(
+      semanticEnabled
+        ? "Allow the requested API, site, and model-host access, or leave on-device topic similarity disabled."
+        : "Allow access to the API and Supabase origins to continue.",
+    );
+  }
 }
 
 async function loadConfig() {
@@ -74,6 +91,10 @@ function showStatus(state) {
     `Started: ${new Date(state.startedAt).toLocaleString()}`,
   ];
   if (state.syllabusText) lines.push(`Syllabus: ${state.syllabusText}`);
+  if (state.semanticEnabled) {
+    lines.push("On-device topic similarity enabled; scores are uncalibrated.");
+    if (state.lastRelevanceError) lines.push(state.lastRelevanceError);
+  }
   if (state.lastViolationWarning) lines.push(state.lastViolationWarning);
   if (active) {
     lines.push(`Last heartbeat: ${state.lastHeartbeatAt ? new Date(state.lastHeartbeatAt).toLocaleTimeString() : "waiting"}`);
@@ -105,17 +126,18 @@ startButton.addEventListener("click", async () => {
     const email = document.getElementById("email").value.trim();
     const password = document.getElementById("password").value;
     const syllabusText = document.getElementById("syllabus").value.trim();
+    const semanticEnabled = document.getElementById("semantic-relevance").checked;
     if (!publishableKey || !email || !password) {
       throw new Error("Enter the publishable key, child account email, and password.");
     }
     if (!syllabusText) throw new Error("Enter today's syllabus before starting a session.");
 
-    await requestServerPermissions(apiUrl, supabaseUrl);
+    await requestServerPermissions(apiUrl, supabaseUrl, semanticEnabled);
     const config = { apiUrl, supabaseUrl, publishableKey };
     const tokens = await signIn(config, email, password);
     document.getElementById("password").value = "";
 
-    const response = await chrome.runtime.sendMessage({ type: "start_session", config, tokens, syllabusText });
+    const response = await chrome.runtime.sendMessage({ type: "start_session", config, tokens, syllabusText, semanticEnabled });
     if (!response || !response.ok) throw new Error(response?.error || "Could not start session.");
     showStatus(response.state);
   } catch (error) {

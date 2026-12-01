@@ -3,10 +3,19 @@
   "name": "ILAN Study Monitor",
   "version": "0.1.0",
   "description": "Tracks study sessions and enforces a parent-configured site blocklist.",
-  "permissions": ["alarms", "declarativeNetRequest", "storage", "tabs", "webNavigation"],
-  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "permissions": ["alarms", "declarativeNetRequest", "scripting", "storage", "tabs", "webNavigation"],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*",
+    "https://huggingface.co/*",
+    "https://hf.co/*",
+    "https://*.hf.co/*",
+    "https://cdn-lfs.huggingface.co/*",
+    "https://cas-bridge.xethub.hf.co/*"
+  ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "action": {
     "default_popup": "popup.html"

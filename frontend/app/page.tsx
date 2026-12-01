@@ -808,10 +808,22 @@ export default function DashboardPage() {
             {currentOverview.recent_events.length ? (
               <div className="table-scroll"><table><thead><tr><th>Event</th><th>Details</th><th>Time</th></tr></thead><tbody>
                 {currentOverview.recent_events.map((event, index) => (
-                  <tr key={`${event.created_at}-${index}`}><td>{event.type.replaceAll("_", " ")}</td><td>{String(event.payload.domain || event.payload.url || "")}</td><td>{new Date(event.created_at).toLocaleString()}</td></tr>
+                  <tr key={`${event.created_at}-${index}`}>
+                    <td>{event.type.replaceAll("_", " ")}</td>
+                    <td>
+                      {String(event.payload.domain || event.payload.url || "")}
+                      {typeof event.payload.relevance_score === "number" && (
+                        <><br /><span className="small-muted">Topic similarity: {event.payload.relevance_score.toFixed(2)} (uncalibrated)</span></>
+                      )}
+                    </td>
+                    <td>{new Date(event.created_at).toLocaleString()}</td>
+                  </tr>
                 ))}
               </tbody></table></div>
             ) : <p className="muted empty-state">No session events recorded yet.</p>}
+            {currentOverview.recent_events.some((event) => typeof event.payload.relevance_score === "number") && (
+              <p className="small-muted">Similarity scores are computed on-device from visible page text and the session syllabus. Page text is not sent or stored; scores are not calibrated and are not proof of distraction.</p>
+            )}
           </section>
         </>
       )}

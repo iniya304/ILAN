@@ -1,7 +1,19 @@
+import { env, pipeline } from "@huggingface/transformers";
+import { cosineSimilarity } from "./relevance-math.js";
+
 const HEARTBEAT_ALARM = "ilan-heartbeat";
 const STATE_KEY = "ilanState";
 const CONFIG_KEY = "ilanConfig";
 const TOKEN_KEY = "ilanTokens";
+const RELEVANCE_MODEL = "Xenova/all-MiniLM-L6-v2";
+const MAX_PAGE_TEXT_CHARS = 4000;
+env.backends.onnx.wasm.wasmPaths = {
+  mjs: chrome.runtime.getURL("ort-wasm-simd-threaded.asyncify.mjs"),
+  wasm: chrome.runtime.getURL("ort-wasm-simd-threaded.asyncify.wasm"),
+};
+let featureExtractorPromise = null;
+let cachedSyllabusText = null;
+let cachedSyllabusEmbedding = null;
 
 async function getState() {
   const values = await chrome.storage.session.get([STATE_KEY, CONFIG_KEY, TOKEN_KEY]);
@@ -14,6 +26,37 @@ async function getState() {
 
 function apiUrl(config, path) {
   return `${config.apiUrl.replace(/\/+$/, "")}${path}`;
+}
+
+async function getFeatureExtractor() {
+  if (!featureExtractorPromise) {
+    featureExtractorPromise = pipeline("feature-extraction", RELEVANCE_MODEL, { dtype: "q8" })
+      .catch((error) => {
+        featureExtractorPromise = null;
+        throw error;
+      });
+  }
+  return featureExtractorPromise;
+}
+
+async function embedText(text) {
+  const extractor = await getFeatureExtractor();
+  const result = await extractor(text, { pooling: "mean", normalize: true });
+  return Array.from(result.data);
+}
+
+async function getSyllabusEmbedding(syllabusText) {
+  if (cachedSyllabusText !== syllabusText || !cachedSyllabusEmbedding) {
+    cachedSyllabusText = syllabusText;
+    cachedSyllabusEmbedding = await embedText(syllabusText);
+  }
+  return cachedSyllabusEmbedding;
+}
+
+async function scorePageRelevance(syllabusText, pageText) {
+  const syllabusEmbedding = await getSyllabusEmbedding(syllabusText);
+  const pageEmbedding = await embedText(pageText);
+  return cosineSimilarity(syllabusEmbedding, pageEmbedding);
 }
 
 async function refreshAccessToken(config, tokens) {
@@ -166,10 +209,60 @@ async function recordActiveTab(tabId) {
   try {
     const tab = await chrome.tabs.get(tabId);
     if (!tab.url || !/^https?:\/\//i.test(tab.url)) return;
+    const { state } = await getState();
+    let relevance = {};
+    const locationKey = `${tabId}:${tab.url}`;
+    if (
+      state?.status === "active"
+      && state.semanticEnabled
+      && state.lastRelevanceLocation !== locationKey
+    ) {
+      try {
+        const [page] = await chrome.scripting.executeScript({
+          target: { tabId },
+          args: [MAX_PAGE_TEXT_CHARS],
+          func: (maxChars) => (document.body?.innerText || "").slice(0, maxChars),
+        });
+        const pageText = typeof page?.result === "string" ? page.result.trim() : "";
+        if (pageText) {
+          const score = await scorePageRelevance(
+            state.syllabusText || "",
+            `${tab.title || ""}\n${pageText}`,
+          );
+          relevance = {
+            relevance_score: Number(Math.max(-1, Math.min(1, score)).toFixed(4)),
+            relevance_model: RELEVANCE_MODEL,
+          };
+        }
+      } catch {
+        const current = await getState();
+        if (current.state?.status === "active") {
+          await chrome.storage.session.set({
+            [STATE_KEY]: {
+              ...current.state,
+              lastRelevanceError: "On-device similarity could not run. Check site access and internet for the first model download.",
+            },
+          });
+        }
+      }
+    }
     await recordEvent("tab_change", {
       url: tab.url,
       title: (tab.title || "").slice(0, 300),
+      ...relevance,
     });
+    if (Object.keys(relevance).length) {
+      const current = await getState();
+      if (current.state?.status === "active" && current.state.sessionId === state.sessionId) {
+        await chrome.storage.session.set({
+          [STATE_KEY]: {
+            ...current.state,
+            lastRelevanceLocation: locationKey,
+            lastRelevanceError: null,
+          },
+        });
+      }
+    }
   } catch (error) {
     const { state } = await getState();
     if (state) {
@@ -198,7 +291,7 @@ async function recordBlockedNavigation(details) {
   }
 }
 
-async function startSession({ config, tokens, syllabusText }) {
+async function startSession({ config, tokens, syllabusText, semanticEnabled = false }) {
   await chrome.storage.session.set({ [CONFIG_KEY]: config, [TOKEN_KEY]: tokens });
   const siteRuleData = await fetchSiteRules(config, tokens);
   tokens = siteRuleData.tokens;
@@ -230,6 +323,9 @@ async function startSession({ config, tokens, syllabusText }) {
       plannedMinutes: result.planned_minutes,
       syllabusText: result.syllabus_text,
       siteRules: siteRuleData.rules,
+      semanticEnabled,
+      lastRelevanceLocation: null,
+      lastRelevanceError: null,
       violationCount: result.violation_count || 0,
       lastViolationWarning: null,
       status: "active",
@@ -313,7 +409,7 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (tab.active && (changeInfo.url || changeInfo.title)) recordActiveTab(tabId);
+  if (tab.active && (changeInfo.url || changeInfo.title || changeInfo.status === "complete")) recordActiveTab(tabId);
 });
 
 chrome.webNavigation.onBeforeNavigate.addListener((details) => {

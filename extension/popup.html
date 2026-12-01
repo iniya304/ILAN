@@ -10,6 +10,8 @@
       label { display: block; margin: 10px 0 4px; font-weight: 600; }
       input, textarea { box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid #aeb8c8; border-radius: 5px; font: inherit; }
       textarea { min-height: 72px; resize: vertical; }
+      .consent-option { display: flex; align-items: flex-start; gap: 8px; }
+      .consent-option input { width: auto; margin: 3px 0 0; }
       button { width: 100%; margin-top: 14px; padding: 9px; border: 0; border-radius: 5px; background: #2456a6; color: white; font: inherit; font-weight: 600; cursor: pointer; }
       button:disabled { opacity: .55; cursor: default; }
       #status { margin-top: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -33,6 +35,11 @@
       <label for="syllabus">Today's syllabus</label>
       <textarea id="syllabus" maxlength="2000" required placeholder="Enter the topics to study"></textarea>
       <p class="hint">Required for a new session. Keep the same syllabus when resuming an active session.</p>
+      <label class="consent-option">
+        <input id="semantic-relevance" type="checkbox">
+        <span>Enable on-device topic similarity analysis</span>
+      </label>
+      <p class="hint">If enabled, ILAN reads up to 4,000 visible characters from visited pages and compares them locally with the syllabus. Page text never leaves this browser; only a numeric similarity score and model name are sent to the backend. The first use downloads model data from Hugging Face. Enabling this requests access to all HTTP and HTTPS sites. Scores are not calibrated and are not proof of distraction.</p>
       <p class="hint">The password is used to sign in and is not saved. Tokens are kept only for this browser session.</p>
       <button id="start">Sign in and start session</button>
     </section>

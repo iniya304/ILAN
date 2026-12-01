@@ -20,9 +20,9 @@ Parental-control tools such as Google Family Link, Qustodio and Freedom block si
 
 1. The parent sets the daily study duration. Only the parent can change it, and the database enforces that rule.
 2. The student starts a session and states today's syllabus. The server starts and owns the timer.
-3. The extension tracks active tabs and sends heartbeats. Parent-configured blocked domains are stopped; the first two reported attempts warn the child, and the third creates a parent alert record.
+3. The extension tracks active tabs and sends heartbeats. Parent-configured blocked domains are stopped; the first two reported attempts warn the child, and the third creates a parent alert record. If the child explicitly opts in, an on-device model compares up to 4,000 visible page characters with the session syllabus. Page text stays in the browser; only a numeric similarity score and model name are sent to the backend. Scores are not calibrated and are not proof of distraction.
 4. The student can upload PDF, text, or Markdown notes. Originals are stored privately; text is extracted, scanned PDF pages are OCRed locally with Tesseract, then notes are split into heading-aware 400-model-token chunks with 50-token overlap and embedded locally with BGE-small. A child can retrieve the current session's notes with pgvector, BM25, reciprocal-rank fusion, and BGE reranking; retrieval quality has not yet been evaluated.
-5. RAG-generated MCQs, descriptive questions, rubrics, and follow-ups are planned.
+5. Consent-gated RAG quizzes generate MCQs, descriptive questions, rubrics, and a follow-up. The child answers in the dashboard; MCQs are graded locally and descriptive answers are rubric-graded by Anthropic after consent checks.
 6. Parent reports, email/push delivery, export, and deletion workflows are planned.
 
 ## Architecture
@@ -60,7 +60,7 @@ flowchart LR
 
 ## RAG pipeline (design)
 
-Text-based notes are split with the BGE tokenizer and embedded locally using `BAAI/bge-small-en-v1.5`; normalized 384-dimensional vectors are stored with their chunks in `pgvector`. The tokenizer and embedding/reranker assets download from Hugging Face when first needed; uploaded note content is not sent to Hugging Face. Session-scoped retrieval uses dense pgvector search and BM25, fuses ranks with reciprocal rank fusion, then reranks the top 20 candidates to return 5. Question generation, verification, grading, and retrieval evaluation remain pending.
+Text-based notes are split with the BGE tokenizer and embedded locally using `BAAI/bge-small-en-v1.5`; normalized 384-dimensional vectors are stored with their chunks in `pgvector`. The tokenizer and embedding/reranker assets download from Hugging Face when first needed; uploaded note content is not sent to Hugging Face. Session-scoped retrieval uses dense pgvector search and BM25, fuses ranks with reciprocal rank fusion, then reranks the top 20 candidates to return 5. Question generation, verification, grading, and follow-ups are implemented in code; live provider behavior and retrieval quality remain unverified, and evaluation is pending.
 
 ## Security and privacy by design
 
@@ -95,7 +95,7 @@ Quiz generation, groundedness verification, follow-up questions, and rubric grad
 | Note chunking, local embeddings, hybrid retrieval, and reranking | Implemented; retrieval evaluation pending |
 | Parent and child consent records for external note processing | Implemented; earlier consent versions must be renewed when the disclosure changes |
 | RAG question generation, verification, rubric grading, and follow-up | Implemented in code; requires migration 10, local retrieval models, and Anthropic configuration; evaluation pending |
-| Semantic relevance detector | Planned |
+| Semantic relevance detector | Opt-in on-device similarity scores wired to session events; calibration and labeled evaluation pending |
 | Authenticity signals (paste, typing rhythm, notes overlap) | Planned |
 | Rewards, daily report, export, 60-day retention job | Planned |
 | Camera presence and focus estimate | Planned |
@@ -139,6 +139,10 @@ Scanned-PDF OCR also requires Tesseract 5 installed on the server and available 
 5. Add `ANTHROPIC_API_KEY` to `backend/.env` to enable quizzes. The key must remain server-side and must never use a `NEXT_PUBLIC_*` variable.
 6. Download the local embedding and reranker assets once: `python -m scripts.download_models` (run from `backend`; requires internet access to Hugging Face).
 7. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
+
+### Build the browser extension
+
+From `extension`, run `npm ci` and `npm run build`. In Chrome, load the generated `extension/dist` directory as an unpacked extension. On-device topic similarity is optional and off by default; enabling it requests access to all HTTP/HTTPS sites and the Hugging Face model host. It downloads the model once and does not upload page text. Scores currently have no calibrated threshold.
 
 ### Run the dashboard
 

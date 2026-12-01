@@ -40,11 +40,19 @@ class StrictModel(BaseModel):
 class TabPayload(StrictModel):
     url: str = Field(max_length=2048, pattern=r"^https?://")
     title: str = Field(default="", max_length=300)
+    relevance_score: float | None = Field(default=None, ge=-1, le=1, allow_inf_nan=False)
+    relevance_model: Literal["Xenova/all-MiniLM-L6-v2"] | None = None
 
     @field_validator("title")
     @classmethod
     def _clean_title(cls, v: str) -> str:
         return clean_text(v)
+
+    @model_validator(mode="after")
+    def _paired_relevance_fields(self):
+        if (self.relevance_score is None) != (self.relevance_model is None):
+            raise ValueError("relevance score and model must be supplied together")
+        return self
 
 
 class EventIn(StrictModel):
@@ -62,7 +70,7 @@ class EventIn(StrictModel):
     @model_validator(mode="after")
     def _typed_payload(self):
         if self.type == "tab_change":
-            self.payload = TabPayload.model_validate(self.payload).model_dump()
+            self.payload = TabPayload.model_validate(self.payload).model_dump(exclude_none=True)
         elif self.type == "violation":
             self.payload = ViolationPayload.model_validate(self.payload).model_dump()
         return self

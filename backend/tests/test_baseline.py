@@ -49,10 +49,32 @@ def test_schema_validation():
     sid = "123e4567-e89b-12d3-a456-426614174000"
     EventIn(session_id=sid, type="heartbeat")
     EventIn(session_id=sid, type="tab_change", payload={"url": "https://a.com", "title": "x\x00y"})
+    relevance_event = EventIn(
+        session_id=sid,
+        type="tab_change",
+        payload={
+            "url": "https://a.com",
+            "title": "Physics lesson",
+            "relevance_score": 0.42,
+            "relevance_model": "Xenova/all-MiniLM-L6-v2",
+        },
+    )
+    assert relevance_event.payload["relevance_score"] == 0.42
+    assert "relevance_score" not in EventIn(
+        session_id=sid,
+        type="tab_change",
+        payload={"url": "https://a.com"},
+    ).payload
     for bad in [dict(session_id=sid, type="evil"), dict(session_id="not-a-uuid", type="heartbeat"),
                 dict(session_id=sid, type="heartbeat", extra=1),
                 dict(session_id=sid, type="heartbeat", payload={"a": "x" * 5000}),
-                dict(session_id=sid, type="tab_change", payload={"url": "javascript:alert(1)"})]:
+                dict(session_id=sid, type="tab_change", payload={"url": "javascript:alert(1)"}),
+                dict(session_id=sid, type="tab_change", payload={"url": "https://a.com", "relevance_score": 0.2}),
+                dict(session_id=sid, type="tab_change", payload={
+                    "url": "https://a.com",
+                    "relevance_score": 1.1,
+                    "relevance_model": "Xenova/all-MiniLM-L6-v2",
+                })]:
         with pytest.raises(ValidationError): EventIn(**bad)
     with pytest.raises(ValidationError): SyllabusIn(session_id=sid, topics="")
 
