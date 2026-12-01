@@ -162,6 +162,41 @@ class NoteProcessingConsentOut(BaseModel):
     enabled: bool
 
 
+class QuizAnswerIn(StrictModel):
+    answer: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("answer")
+    @classmethod
+    def _clean_answer(cls, value: str) -> str:
+        value = clean_text(value)
+        if not value:
+            raise ValueError("answer is empty")
+        return value
+
+
+class QuizQuestionOut(BaseModel):
+    id: UUID
+    position: int
+    question_type: Literal["multiple_choice", "descriptive", "follow_up"]
+    question_text: str
+    choices: list[str]
+    answer_text: str | None
+    grading: dict | None
+    score: float | None
+    rubric: list[str] | None = None
+    answered_at: datetime | None
+
+
+class QuizOut(BaseModel):
+    id: UUID
+    session_id: UUID
+    status: Literal["in_progress", "completed"]
+    questions: list[QuizQuestionOut]
+    score: float | None
+    created_at: datetime
+    completed_at: datetime | None
+
+
 class SiteRuleIn(StrictModel):
     domain: str = Field(min_length=1, max_length=253)
 
@@ -212,6 +247,10 @@ class DashboardQuizOut(BaseModel):
     session_id: UUID | None
     score: float | None
     created_at: datetime
+
+
+class QuizAttemptDetailOut(DashboardQuizOut):
+    rubric: dict | None
 
 
 class DashboardEventOut(BaseModel):

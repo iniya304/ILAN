@@ -80,7 +80,7 @@ How it was verified: backend API and authorization tests live in `backend/tests`
 GitHub Actions runs the backend test suite and the dashboard typecheck, lint, and production build on pushes and pull requests to `main`. The build uses placeholder public Supabase configuration and does not verify live authentication or database migrations.
 
 Privacy principles: monitoring is agreed openly with the student, raw camera frames, screenshots and keystroke text are never stored, and raw events are deleted after 60 days. Parent export and deletion workflows are still pending.
-Question generation is not implemented yet. When it is added, note excerpts must not be sent to Anthropic unless the child and at least one linked parent have current consent recorded under the same policy version.
+Quiz generation, groundedness verification, follow-up questions, and rubric grading are implemented in code. The API checks current child and linked-parent consent before each Anthropic request and sends only retrieved note passages, not the full note corpus. Migration 10, local retrieval models, and `ANTHROPIC_API_KEY` are required before this can run. Model quality, retrieval quality, and human grading agreement have not been evaluated.
 
 ## Roadmap
 
@@ -93,9 +93,8 @@ Question generation is not implemented yet. When it is added, note excerpts must
 | Chrome extension: session start/end, tab tracking, heartbeat, blocklist | Implemented; external alert delivery pending |
 | Notes upload, text extraction, and local OCR for scanned PDFs | Implemented; OCR supports printed English and is capped at 20 scanned pages per PDF |
 | Note chunking, local embeddings, hybrid retrieval, and reranking | Implemented; retrieval evaluation pending |
-| Parent and child consent records for future external note processing | Implemented; the quiz pipeline is not yet available |
-| RAG question generation, verification, and grading | Planned |
-| Rubric-graded quizzes with follow-up questions | Planned |
+| Parent and child consent records for external note processing | Implemented; earlier consent versions must be renewed when the disclosure changes |
+| RAG question generation, verification, rubric grading, and follow-up | Implemented in code; requires migration 10, local retrieval models, and Anthropic configuration; evaluation pending |
 | Semantic relevance detector | Planned |
 | Authenticity signals (paste, typing rhythm, notes overlap) | Planned |
 | Rewards, daily report, export, 60-day retention job | Planned |
@@ -135,10 +134,11 @@ Scanned-PDF OCR also requires Tesseract 5 installed on the server and available 
 
 1. Create a Supabase project and copy its URL, publishable key and secret key.
 2. Copy `backend/.env.example` to `backend/.env` and fill in the values. Never commit `.env`.
-3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, `db/04_backend_settings_audit.sql`, `db/05_session_syllabus_notes.sql`, `db/06_monitoring_alerts.sql`, `db/07_note_chunks.sql`, `db/08_note_retrieval.sql`, and `db/09_note_processing_consent.sql`, then create a **private** Storage bucket named `notes`.
+3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, `db/04_backend_settings_audit.sql`, `db/05_session_syllabus_notes.sql`, `db/06_monitoring_alerts.sql`, `db/07_note_chunks.sql`, `db/08_note_retrieval.sql`, `db/09_note_processing_consent.sql`, and `db/10_quiz_pipeline.sql`, then create a **private** Storage bucket named `notes`.
 4. Enable `pg_cron` and schedule `public.create_missed_heartbeat_alerts()` and `public.purge_old_events(60)` as documented in `db/06_monitoring_alerts.sql` and `db/02_integrity_indexes_retention.sql`.
-5. Download the local embedding and reranker assets once: `python -m scripts.download_models` (run from `backend`; requires internet access to Hugging Face).
-6. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
+5. Add `ANTHROPIC_API_KEY` to `backend/.env` to enable quizzes. The key must remain server-side and must never use a `NEXT_PUBLIC_*` variable.
+6. Download the local embedding and reranker assets once: `python -m scripts.download_models` (run from `backend`; requires internet access to Hugging Face).
+7. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
 
 ### Run the dashboard
 

@@ -29,7 +29,56 @@ type SessionHistory = {
   violation_count: number;
   syllabus_text: string | null;
 };
-type QuizHistory = { id: string; session_id: string | null; score: number | null; created_at: string };
+type QuizGrade = {
+  correct?: boolean;
+  score?: number;
+  missed?: string[];
+  criteria?: { criterion: string; present: boolean; evidence_quote: string | null }[];
+};
+type QuizQuestionResult = {
+  question_type: "multiple_choice" | "descriptive" | "follow_up";
+  question_text: string;
+  rubric: string[];
+  citations: { note_id: string; chunk_index: number; quote: string }[];
+  answer_text: string;
+  grading: QuizGrade;
+  score: number;
+};
+type QuizHistory = {
+  id: string;
+  session_id: string | null;
+  score: number | null;
+  created_at: string;
+};
+type QuizAttemptDetail = { rubric: { questions?: QuizQuestionResult[] } | null };
+type ActiveStudySession = {
+  id: string;
+  planned_minutes: number;
+  started_at: string;
+  syllabus_text: string | null;
+  violation_count: number;
+};
+type StudentQuizQuestion = {
+  id: string;
+  position: number;
+  question_type: "multiple_choice" | "descriptive" | "follow_up";
+  question_text: string;
+  choices: string[];
+  answer_text: string | null;
+  grading: QuizGrade | null;
+  score: number | null;
+  rubric: string[] | null;
+  answered_at: string | null;
+};
+type StudentQuiz = {
+  id: string;
+  session_id: string;
+  status: "in_progress" | "completed";
+  questions: StudentQuizQuestion[];
+  score: number | null;
+  created_at: string;
+  completed_at: string | null;
+};
 type NoteProcessingConsent = {
   policy_version: string;
   actor_consented: boolean;
@@ -76,6 +125,11 @@ export default function DashboardPage() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [parentConsent, setParentConsent] = useState<ParentConsentState | null>(null);
   const [childConsent, setChildConsent] = useState<NoteProcessingConsent | null>(null);
+  const [activeStudySession, setActiveStudySession] = useState<ActiveStudySession | null>(null);
+  const [studentQuiz, setStudentQuiz] = useState<StudentQuiz | null>(null);
+  const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
+  const [quizDetails, setQuizDetails] = useState<Record<string, QuizAttemptDetail>>({});
+  const [quizDetailLoading, setQuizDetailLoading] = useState("");
   const [duration, setDuration] = useState("45");
   const [newDomain, setNewDomain] = useState("");
   const [memberEmail, setMemberEmail] = useState("");
@@ -195,8 +249,49 @@ export default function DashboardPage() {
       }
     }
     void loadConsent();
-    return () => { active = false; };
+    const timer = window.setInterval(loadConsent, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [role]);
+
+  useEffect(() => {
+    if (role !== "child") return;
+    let active = true;
+    async function loadActiveSession() {
+      try {
+        const response = await apiFetch("/me/quiz-session");
+        if (!response.ok) throw new Error(await responseError(response));
+        if (active) setActiveStudySession((await response.json()) as ActiveStudySession | null);
+      } catch (reason) {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load the active session.");
+      }
+    }
+    void loadActiveSession();
+    const timer = window.setInterval(loadActiveSession, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [role]);
+
+  useEffect(() => {
+    const sessionId = activeStudySession?.id;
+    if (role !== "child" || !childConsent?.enabled || !sessionId) return;
+    let active = true;
+    async function loadQuiz() {
+      try {
+        const response = await apiFetch(`/sessions/${sessionId}/quiz`);
+        if (!response.ok) throw new Error(await responseError(response));
+        if (active) setStudentQuiz((await response.json()) as StudentQuiz | null);
+      } catch (reason) {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load the session quiz.");
+      }
+    }
+    void loadQuiz();
+    return () => { active = false; };
+  }, [role, childConsent?.enabled, activeStudySession?.id]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 1_000);
@@ -297,6 +392,24 @@ export default function DashboardPage() {
     setOverview((await response.json()) as Overview);
   }
 
+  async function loadQuizAttemptDetail(attemptId: string) {
+    if (!selectedId || quizDetails[attemptId]) return;
+    setQuizDetailLoading(attemptId);
+    try {
+      const response = await apiFetch(`/children/${selectedId}/quiz-attempts/${attemptId}`);
+      if (!response.ok) throw new Error(await responseError(response));
+      const detail = (await response.json()) as QuizAttemptDetail;
+      setQuizDetails((previous) => ({
+        ...previous,
+        [attemptId]: detail,
+      }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not load quiz details.");
+    } finally {
+      setQuizDetailLoading("");
+    }
+  }
+
   async function changeParentConsent(consented: boolean) {
     if (!selectedId) return;
     const childId = selectedId;
@@ -340,8 +453,54 @@ export default function DashboardPage() {
     }
   }
 
+  async function createSessionQuiz() {
+    if (!activeStudySession || !childConsent?.enabled) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await apiFetch(`/sessions/${activeStudySession.id}/quiz`, { method: "POST" });
+      if (!response.ok) throw new Error(await responseError(response));
+      setStudentQuiz((await response.json()) as StudentQuiz);
+      setNotice("Your session quiz is ready.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not create the session quiz.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitQuizAnswer(event: FormEvent<HTMLFormElement>, questionId: string) {
+    event.preventDefault();
+    if (!studentQuiz) return;
+    const answer = quizAnswers[questionId]?.trim();
+    if (!answer) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await apiFetch(
+        `/quizzes/${studentQuiz.id}/questions/${questionId}/answer`,
+        { method: "POST", body: JSON.stringify({ answer }) },
+      );
+      if (!response.ok) throw new Error(await responseError(response));
+      setStudentQuiz((await response.json()) as StudentQuiz);
+      setQuizAnswers((previous) => ({ ...previous, [questionId]: "" }));
+      setNotice("Answer recorded.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not submit the answer.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (loading) return <main className="page-shell"><p className="muted">Loading ILAN…</p></main>;
   if (role === "child") {
+    const activeQuiz = childConsent?.enabled
+      && studentQuiz?.session_id === activeStudySession?.id
+      ? studentQuiz
+      : null;
+    const nextQuestion = activeQuiz?.questions.find((question) => question.answer_text === null);
     return (
       <main className="page-shell">
         <header className="topbar"><Link className="brand" href="/">ILAN</Link><button className="quiet-button" onClick={() => void signOutAndRedirect()}>Sign out</button></header>
@@ -351,13 +510,87 @@ export default function DashboardPage() {
         <section className="panel">
           <p className="eyebrow">PRIVACY CHOICE</p>
           <h2>AI quiz processing</h2>
-          <p className="muted">The planned quiz feature may send selected excerpts from your notes to Anthropic to create and grade questions. No note excerpts are sent by this consent page, and the quiz feature is not available yet. Processing will require both your consent and a linked parent&apos;s consent.</p>
+          <p className="muted">If both consents are current, selected note excerpts and your syllabus are sent to Anthropic to create questions, and your written answers are sent for rubric grading. This page sends nothing until you request a quiz or submit an answer. Consent is tied to this notice, so earlier versions must be renewed. You can withdraw consent at any time; at least one linked parent&apos;s current consent is also required.</p>
           <p>Your consent: <strong>{childConsent?.actor_consented ? "Granted" : "Not granted"}</strong></p>
           <p>Parent consent: <strong>{childConsent?.parent_consented ? "Granted" : "Not granted"}</strong></p>
           <p>Consent gate: <strong>{childConsent?.enabled ? "Both consents recorded" : "Waiting for both consents"}</strong></p>
           <button className="primary-button" disabled={busy || !childConsent} onClick={() => void changeChildConsent(!childConsent?.actor_consented)}>
             {busy ? "Saving…" : childConsent?.actor_consented ? "Withdraw my consent" : "Give my consent"}
           </button>
+        </section>
+        <section className="panel">
+          <p className="eyebrow">SESSION QUIZ</p>
+          <h2>Check what you learned</h2>
+          {activeStudySession ? (
+            <p className="muted">Session syllabus: {activeStudySession.syllabus_text || "Not set"}</p>
+          ) : (
+            <p className="muted">Start a study session in the browser extension before creating a quiz.</p>
+          )}
+          {!childConsent?.enabled && <p className="muted">A current consent from you and at least one linked parent is required.</p>}
+          {activeStudySession && !activeQuiz && (
+            <button className="primary-button" disabled={busy || !childConsent?.enabled} onClick={() => void createSessionQuiz()}>
+              {busy ? "Preparing quiz…" : "Create session quiz"}
+            </button>
+          )}
+          {activeQuiz?.status === "completed" && (
+            <p className="success" role="status">Quiz complete. Score: {activeQuiz.score ?? 0}%.</p>
+          )}
+          {activeQuiz?.questions.filter((question) => question.answer_text !== null).map((question) => (
+            <details className="quiz-result" key={question.id}>
+              <summary>Question {question.position + 1} · {question.score ?? 0}%</summary>
+              <p>{question.question_text}</p>
+              {question.grading?.correct !== undefined && (
+                <p>{question.grading.correct ? "Correct" : "Not correct"}</p>
+              )}
+              {question.grading?.missed?.length ? (
+                <p>Review: {question.grading.missed.join("; ")}</p>
+              ) : null}
+              {question.grading?.criteria?.map((criterion, index) => (
+                <p key={`${question.id}-${index}`}>
+                  {criterion.present ? "Covered" : "Missed"}: {criterion.criterion}
+                  {criterion.evidence_quote ? ` — “${criterion.evidence_quote}”` : ""}
+                </p>
+              ))}
+            </details>
+          ))}
+          {nextQuestion && (
+            <form className="quiz-answer-form" onSubmit={(event) => void submitQuizAnswer(event, nextQuestion.id)}>
+              <h3>{nextQuestion.question_text}</h3>
+              {nextQuestion.question_type === "multiple_choice" ? (
+                <label>
+                  Choose one answer
+                  <select
+                    required
+                    value={quizAnswers[nextQuestion.id] || ""}
+                    onChange={(event) => setQuizAnswers((previous) => ({
+                      ...previous,
+                      [nextQuestion.id]: event.target.value,
+                    }))}
+                  >
+                    <option value="">Select an answer</option>
+                    {nextQuestion.choices.map((choice) => <option key={choice}>{choice}</option>)}
+                  </select>
+                </label>
+              ) : (
+                <label>
+                  Your answer
+                  <textarea
+                    required
+                    maxLength={4000}
+                    rows={5}
+                    value={quizAnswers[nextQuestion.id] || ""}
+                    onChange={(event) => setQuizAnswers((previous) => ({
+                      ...previous,
+                      [nextQuestion.id]: event.target.value,
+                    }))}
+                  />
+                </label>
+              )}
+              <button className="primary-button" disabled={busy || !quizAnswers[nextQuestion.id]?.trim()}>
+                {busy ? "Submitting…" : "Submit answer"}
+              </button>
+            </form>
+          )}
         </section>
       </main>
     );
@@ -477,6 +710,36 @@ export default function DashboardPage() {
                     <li key={attempt.id}>
                       <span>{attempt.score === null ? "Not scored" : `${attempt.score}%`}</span>
                       <small>{new Date(attempt.created_at).toLocaleString()}</small>
+                      <details
+                        className="quiz-result"
+                        onToggle={(event) => {
+                          if (event.currentTarget.open) void loadQuizAttemptDetail(attempt.id);
+                        }}
+                      >
+                        <summary>View rubric and answer details</summary>
+                        {quizDetailLoading === attempt.id && <p className="muted">Loading details…</p>}
+                        {quizDetails[attempt.id]?.rubric?.questions?.map((question, index) => (
+                          <div key={`${attempt.id}-${index}`}>
+                            <h3>{question.question_type.replaceAll("_", " ")} · {question.score}%</h3>
+                            <p>{question.question_text}</p>
+                            {question.answer_text && <p>Answer: {question.answer_text}</p>}
+                            {question.grading.missed?.length ? (
+                              <p>Missed rubric points: {question.grading.missed.join("; ")}</p>
+                            ) : null}
+                            {question.grading.criteria?.map((criterion, criterionIndex) => (
+                              <p key={`${attempt.id}-${index}-${criterionIndex}`}>
+                                {criterion.present ? "Covered" : "Missed"}: {criterion.criterion}
+                                {criterion.evidence_quote ? ` — “${criterion.evidence_quote}”` : ""}
+                              </p>
+                            ))}
+                            {question.citations.map((citation, citationIndex) => (
+                              <p className="muted" key={`${attempt.id}-${index}-source-${citationIndex}`}>
+                                Cited notes: “{citation.quote}”
+                              </p>
+                            ))}
+                          </div>
+                        ))}
+                      </details>
                     </li>
                   ))}
                 </ul>
@@ -498,7 +761,7 @@ export default function DashboardPage() {
             <section className="panel">
               <p className="eyebrow">PRIVACY CHOICE</p>
               <h2>AI quiz processing</h2>
-              <p className="muted">The planned quiz feature may send selected excerpts from this child&apos;s notes to Anthropic to create and grade questions. No note excerpts are sent by this consent page, and the quiz feature is not available yet. Processing will require this parent&apos;s consent and the child&apos;s consent.</p>
+              <p className="muted">When both consents are current, selected excerpts from this child&apos;s notes and syllabus are sent to Anthropic to create questions, and the child&apos;s written answers are sent for rubric grading. This page sends nothing until a quiz is requested or answered. Consent is tied to this notice, so earlier versions must be renewed. Processing requires this parent&apos;s consent and the child&apos;s current consent.</p>
               <p>Your consent (this parent account): <strong>{parentConsent?.childId === selectedId && parentConsent.consent.actor_consented ? "Granted" : "Not granted"}</strong></p>
               <p>Child consent: <strong>{parentConsent?.childId === selectedId && parentConsent.consent.child_consented ? "Granted" : "Not granted"}</strong></p>
               <p>Consent gate: <strong>{parentConsent?.childId === selectedId && parentConsent.consent.enabled ? "Both consents recorded" : "Waiting for both consents"}</strong></p>

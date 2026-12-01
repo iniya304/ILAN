@@ -7,13 +7,13 @@ from pathlib import PurePosixPath
 
 import pymupdf
 import pytesseract
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import admin, db
+from . import admin, db, quiz as quiz_service
 from .config import get_settings
 from .rag import (
     RETRIEVAL_CANDIDATES,
@@ -37,6 +37,9 @@ from .schemas import (
     MAX_UPLOAD_BYTES,
     NoteProcessingConsentIn,
     NoteProcessingConsentOut,
+    QuizAnswerIn,
+    QuizAttemptDetailOut,
+    QuizOut,
     NoteSearchIn,
     NoteSearchOut,
     NoteUploadOut,
@@ -64,7 +67,7 @@ MAX_SESSION_NOTE_CHUNKS = 1000
 MAX_OCR_PAGES = 20
 MAX_OCR_PIXELS = 16_000_000
 OCR_TIMEOUT_SECONDS = 10
-NOTE_PROCESSING_POLICY_VERSION = "anthropic-note-processing-v1"
+NOTE_PROCESSING_POLICY_VERSION = "anthropic-quiz-processing-v2"
 
 
 @asynccontextmanager
@@ -250,6 +253,85 @@ async def _set_note_processing_consent(
         },
     )
     return await _note_processing_consent_state(child_id, user.id, user.role)
+
+
+async def _require_note_processing_consent(child_id: str) -> None:
+    state = await _note_processing_consent_state(
+        uuid.UUID(child_id),
+        child_id,
+        "child",
+    )
+    if not state["enabled"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Current child and parent consent is required",
+        )
+
+
+def _require_anthropic_configuration() -> None:
+    if (
+        settings.anthropic_api_key is None
+        or not settings.anthropic_api_key.get_secret_value()
+    ):
+        raise HTTPException(status_code=503, detail="Quiz service is not configured")
+
+
+async def _run_quiz_model(operation, *args):
+    try:
+        return await run_in_threadpool(operation, *args)
+    except RuntimeError as exc:
+        log.error("quiz model operation failed operation=%s", operation.__name__)
+        raise HTTPException(status_code=502, detail="Quiz service unavailable") from exc
+
+
+async def _quiz_response(quiz_record: dict, child_id: str) -> dict:
+    quiz_id = quiz_record["id"]
+    questions = await db.select_many(
+        "quiz_questions",
+        {
+            "quiz_id": f"eq.{quiz_id}",
+            "child_id": f"eq.{child_id}",
+            "select": (
+                "id,position,question_type,question_text,choices,rubric,answer_text,"
+                "grading,score,answered_at"
+            ),
+            "order": "position.asc",
+            "limit": "10",
+        },
+    )
+    attempt = None
+    if quiz_record["status"] == "completed":
+        attempt = await db.select_one(
+            "quiz_attempts",
+            {
+                "quiz_id": f"eq.{quiz_id}",
+                "child_id": f"eq.{child_id}",
+                "select": "score",
+            },
+        )
+    return {
+        "id": quiz_id,
+        "session_id": quiz_record["session_id"],
+        "status": quiz_record["status"],
+        "questions": [
+            {
+                "id": question["id"],
+                "position": question["position"],
+                "question_type": question["question_type"],
+                "question_text": question["question_text"],
+                "choices": question["choices"],
+                "answer_text": question["answer_text"],
+                "grading": question["grading"],
+                "score": question["score"],
+                "rubric": question["rubric"] if question["answer_text"] is not None else None,
+                "answered_at": question["answered_at"],
+            }
+            for question in questions
+        ],
+        "score": attempt["score"] if attempt else None,
+        "created_at": quiz_record["created_at"],
+        "completed_at": quiz_record["completed_at"],
+    }
 
 
 @app.get("/children", response_model=list[DashboardChildOut], dependencies=[Depends(ip_rate_limit)])
@@ -460,6 +542,31 @@ async def get_child_overview(
     }
 
 
+@app.get(
+    "/children/{child_id}/quiz-attempts/{attempt_id}",
+    response_model=QuizAttemptDetailOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_quiz_attempt_detail(
+    child_id: uuid.UUID,
+    attempt_id: uuid.UUID,
+    user: AuthUser = Depends(require_role("parent", "sibling_viewer")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    await _require_family_child(user, child_id)
+    attempt = await db.select_one(
+        "quiz_attempts",
+        {
+            "id": f"eq.{attempt_id}",
+            "child_id": f"eq.{child_id}",
+            "select": "id,session_id,score,created_at,rubric",
+        },
+    )
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Not found")
+    return attempt
+
+
 @app.put(
     "/children/{child_id}/study-settings",
     response_model=StudySettingsOut,
@@ -638,7 +745,7 @@ async def _active_session_for_child(child_id: str, session_id: uuid.UUID) -> dic
         {
             "id": f"eq.{session_id}",
             "child_id": f"eq.{child_id}",
-            "select": "id,planned_minutes,started_at,status",
+            "select": "id,planned_minutes,started_at,status,syllabus_text",
         },
     )
     if not session:
@@ -649,6 +756,54 @@ async def _active_session_for_child(child_id: str, session_id: uuid.UUID) -> dic
     if _session_expired(session, now):
         await _complete_expired_session(child_id, str(session_id), now)
         raise HTTPException(status_code=409, detail="Study duration has elapsed")
+    return session
+
+
+async def _quiz_session_for_child(child_id: str, session_id: uuid.UUID) -> dict:
+    session = await db.select_one(
+        "sessions",
+        {
+            "id": f"eq.{session_id}",
+            "child_id": f"eq.{child_id}",
+            "select": "id,planned_minutes,started_at,status,syllabus_text",
+        },
+    )
+    if not session:
+        raise HTTPException(status_code=404, detail="Not found")
+    if session["status"] == "active" and _session_expired(session, datetime.now(timezone.utc)):
+        now = datetime.now(timezone.utc)
+        await _complete_expired_session(child_id, str(session_id), now)
+        session["status"] = "completed"
+    if session["status"] not in {"active", "completed", "abandoned"}:
+        raise HTTPException(status_code=409, detail="Session is not available for a quiz")
+    return session
+
+
+@app.get(
+    "/me/quiz-session",
+    response_model=SessionOut | None,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_child_quiz_session(
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    session = await db.select_one(
+        "sessions",
+        {
+            "child_id": f"eq.{user.id}",
+            "status": "in.(active,completed,abandoned)",
+            "select": "id,planned_minutes,started_at,syllabus_text,violation_count,status",
+            "order": "started_at.desc",
+            "limit": "1",
+        },
+    )
+    if not session:
+        return None
+    if session.get("status") == "active" and _session_expired(session, datetime.now(timezone.utc)):
+        now = datetime.now(timezone.utc)
+        await _complete_expired_session(user.id, session["id"], now)
+        session["status"] = "completed"
     return session
 
 
@@ -957,6 +1112,480 @@ async def search_session_notes(
     )
     results = await run_in_threadpool(hybrid_search, body.query, dense_chunks, corpus)
     return {"chunks": results}
+
+
+async def _quiz_source_chunks(child_id: str, session_id: uuid.UUID, syllabus: str) -> list[dict]:
+    corpus = await db.rpc(
+        "get_session_note_chunk_corpus",
+        {
+            "p_child_id": child_id,
+            "p_session_id": str(session_id),
+            "p_limit": MAX_SESSION_NOTE_CHUNKS,
+        },
+    )
+    if corpus and corpus[0]["total_count"] > MAX_SESSION_NOTE_CHUNKS:
+        raise HTTPException(status_code=409, detail="Too many note chunks for one quiz")
+    if not corpus:
+        raise HTTPException(status_code=409, detail="Upload notes before starting a quiz")
+
+    query = syllabus[:300]
+    query_embedding = await run_in_threadpool(embed_query, query)
+    dense_chunks = await db.rpc(
+        "search_note_chunks",
+        {
+            "p_child_id": child_id,
+            "p_session_id": str(session_id),
+            "p_embedding": format_embedding(query_embedding),
+            "p_limit": RETRIEVAL_CANDIDATES,
+        },
+    )
+    return await run_in_threadpool(hybrid_search, query, dense_chunks, corpus)
+
+
+async def _store_question(
+    quiz_id: str,
+    child_id: str,
+    position: int,
+    question_type: str,
+    question_text: str,
+    choices: list[str],
+    answer_key: str | None,
+    rubric: list[str],
+    citations: list[dict],
+    chunks: list[dict],
+    follow_up_to: str | None = None,
+) -> dict:
+    source_by_key = {
+        (str(chunk["note_id"]), int(chunk["chunk_index"])): chunk
+        for chunk in chunks
+    }
+    source_rows = []
+    for citation in citations:
+        source = source_by_key.get(
+            (citation["note_id"], int(citation["chunk_index"]))
+        )
+        if source is None:
+            raise HTTPException(status_code=502, detail="Quiz citation is unavailable")
+        source_rows.append(
+            {
+                "child_id": child_id,
+                "note_id": citation["note_id"],
+                "chunk_index": citation["chunk_index"],
+                "source_quote": citation["quote"],
+            }
+        )
+    row = await db.insert(
+        "quiz_questions",
+        {
+            "quiz_id": quiz_id,
+            "child_id": child_id,
+            "position": position,
+            "question_type": question_type,
+            "question_text": question_text,
+            "choices": choices,
+            "answer_key": answer_key,
+            "rubric": rubric,
+            "citations_snapshot": citations,
+            "follow_up_to": follow_up_to,
+        },
+    )
+    for source_row in source_rows:
+        source_row["question_id"] = row["id"]
+    try:
+        await db.insert_many("question_chunks", source_rows)
+    except Exception as exc:
+        try:
+            await db.delete(
+                "quiz_questions",
+                {"id": f"eq.{row['id']}", "child_id": f"eq.{child_id}"},
+            )
+        except Exception as cleanup_error:
+            log.exception("question citation cleanup failed after persistence error")
+            raise HTTPException(
+                status_code=502,
+                detail="Question citations could not be saved or cleaned up",
+            ) from cleanup_error
+        raise
+    return row
+
+
+@app.get(
+    "/sessions/{session_id}/quiz",
+    response_model=QuizOut | None,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_session_quiz(
+    session_id: uuid.UUID,
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    await _quiz_session_for_child(user.id, session_id)
+    await _require_note_processing_consent(user.id)
+    quiz_record = await db.select_one(
+        "quizzes",
+        {
+            "session_id": f"eq.{session_id}",
+            "child_id": f"eq.{user.id}",
+            "select": "id,session_id,status,created_at,completed_at",
+        },
+    )
+    if not quiz_record:
+        return None
+    return await _quiz_response(quiz_record, user.id)
+
+
+@app.post(
+    "/sessions/{session_id}/quiz",
+    response_model=QuizOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def create_session_quiz(
+    session_id: uuid.UUID,
+    response: Response,
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("2/hour")),
+):
+    session = await _quiz_session_for_child(user.id, session_id)
+    await _require_note_processing_consent(user.id)
+    existing_quiz = await db.select_one(
+        "quizzes",
+        {
+            "session_id": f"eq.{session_id}",
+            "child_id": f"eq.{user.id}",
+            "select": "id,session_id,status,created_at,completed_at",
+        },
+    )
+    if existing_quiz:
+        return await _quiz_response(existing_quiz, user.id)
+    _require_anthropic_configuration()
+    syllabus = session.get("syllabus_text")
+    if not syllabus:
+        raise HTTPException(status_code=409, detail="Session syllabus is required")
+    chunks = await _quiz_source_chunks(user.id, session_id, syllabus)
+    if not chunks:
+        raise HTTPException(status_code=409, detail="No relevant note passages were found")
+
+    await _require_note_processing_consent(user.id)
+    generated = await _run_quiz_model(
+        quiz_service.generate_questions,
+        syllabus,
+        chunks,
+    )
+    await _require_note_processing_consent(user.id)
+    supported_indices = await _run_quiz_model(
+        quiz_service.verify_questions,
+        generated.questions,
+        chunks,
+    )
+    verified_questions = [
+        question for index, question in enumerate(generated.questions)
+        if index in supported_indices
+    ]
+    kinds = [question.kind for question in verified_questions]
+    if kinds.count("multiple_choice") < 2 or not kinds.count("descriptive"):
+        raise HTTPException(
+            status_code=502,
+            detail="Grounded quiz generation did not produce both question types",
+        )
+
+    quiz_record = await db.insert(
+        "quizzes",
+        {
+            "child_id": user.id,
+            "session_id": str(session_id),
+            "status": "in_progress",
+        },
+    )
+    try:
+        for position, question in enumerate(verified_questions):
+            await _store_question(
+                quiz_record["id"],
+                user.id,
+                position,
+                question.kind,
+                question.question_text,
+                question.choices,
+                question.answer_key,
+                question.rubric,
+                [item.model_dump(mode="json") for item in question.citations],
+                chunks,
+            )
+    except Exception as exc:
+        try:
+            await db.delete(
+                "quizzes",
+                {"id": f"eq.{quiz_record['id']}", "child_id": f"eq.{user.id}"},
+            )
+        except Exception as cleanup_error:
+            log.exception("quiz cleanup failed after question persistence error")
+            raise HTTPException(
+                status_code=502,
+                detail="Quiz could not be saved or cleaned up",
+            ) from cleanup_error
+        raise
+
+    saved = await db.select_one(
+        "quizzes",
+        {
+            "id": f"eq.{quiz_record['id']}",
+            "child_id": f"eq.{user.id}",
+            "select": "id,session_id,status,created_at,completed_at",
+        },
+    )
+    if not saved:
+        raise HTTPException(status_code=502, detail="Quiz could not be loaded")
+    response.status_code = 201
+    return await _quiz_response(saved, user.id)
+
+
+async def _ensure_quiz_follow_up(quiz_record: dict, child_id: str) -> None:
+    quiz_id = quiz_record["id"]
+    questions = await db.select_many(
+        "quiz_questions",
+        {
+            "quiz_id": f"eq.{quiz_id}",
+            "child_id": f"eq.{child_id}",
+            "select": (
+                "id,position,question_type,question_text,rubric,answer_text,"
+                "citations_snapshot,follow_up_to"
+            ),
+            "order": "position.asc",
+            "limit": "10",
+        },
+    )
+    if any(question["question_type"] == "follow_up" for question in questions):
+        return
+    initial_questions = [question for question in questions if question["position"] < 4]
+    if not initial_questions or any(question["answer_text"] is None for question in initial_questions):
+        return
+    answered_descriptive = [
+        question for question in initial_questions
+        if question["question_type"] == "descriptive" and question["answer_text"]
+    ]
+    if not answered_descriptive:
+        raise HTTPException(status_code=409, detail="Quiz has no descriptive answer for follow-up")
+    selected = secrets.choice(answered_descriptive)
+    source_rows = await db.select_many(
+        "question_chunks",
+        {
+            "question_id": f"eq.{selected['id']}",
+            "child_id": f"eq.{child_id}",
+            "select": "note_id,chunk_index",
+            "limit": "3",
+        },
+    )
+    source_chunks = []
+    for source in source_rows:
+        chunk = await db.select_one(
+            "note_chunks",
+            {
+                "note_id": f"eq.{source['note_id']}",
+                "chunk_index": f"eq.{source['chunk_index']}",
+                "child_id": f"eq.{child_id}",
+                "select": "note_id,chunk_index,heading,content",
+            },
+        )
+        if chunk:
+            source_chunks.append(chunk)
+    if not source_chunks:
+        raise HTTPException(status_code=409, detail="Source notes are no longer available")
+
+    await _require_note_processing_consent(child_id)
+    _require_anthropic_configuration()
+    follow_up = await _run_quiz_model(
+        quiz_service.generate_follow_up,
+        selected["question_text"],
+        selected["answer_text"],
+        source_chunks,
+    )
+    generated_follow_up = quiz_service.GeneratedQuestion(
+        kind="descriptive",
+        question_text=follow_up.question_text,
+        rubric=follow_up.rubric,
+        citations=follow_up.citations,
+    )
+    await _require_note_processing_consent(child_id)
+    supported = await _run_quiz_model(
+        quiz_service.verify_questions,
+        [generated_follow_up],
+        source_chunks,
+    )
+    if supported != {0}:
+        raise HTTPException(status_code=502, detail="Follow-up question was not supported by notes")
+    await _store_question(
+        quiz_id,
+        child_id,
+        4,
+        "follow_up",
+        follow_up.question_text,
+        [],
+        None,
+        follow_up.rubric,
+        [item.model_dump(mode="json") for item in follow_up.citations],
+        source_chunks,
+        follow_up_to=selected["id"],
+    )
+
+
+async def _complete_quiz_if_ready(quiz_record: dict, child_id: str) -> None:
+    quiz_id = quiz_record["id"]
+    questions = await db.select_many(
+        "quiz_questions",
+        {
+            "quiz_id": f"eq.{quiz_id}",
+            "child_id": f"eq.{child_id}",
+            "select": (
+                "id,question_type,question_text,rubric,citations_snapshot,answer_text,"
+                "grading,score,answered_at"
+            ),
+            "order": "position.asc",
+            "limit": "10",
+        },
+    )
+    if (
+        not questions
+        or not any(question["question_type"] == "follow_up" for question in questions)
+        or any(question["answer_text"] is None for question in questions)
+    ):
+        return
+    attempt = await db.select_one(
+        "quiz_attempts",
+        {
+            "quiz_id": f"eq.{quiz_id}",
+            "child_id": f"eq.{child_id}",
+            "select": "id",
+        },
+    )
+    if not attempt:
+        scores = [float(question["score"]) for question in questions]
+        score = round(sum(scores) / len(scores), 2)
+        snapshot = {
+            "questions": [
+                {
+                    "question_type": question["question_type"],
+                    "question_text": question["question_text"],
+                    "rubric": question["rubric"],
+                    "citations": question["citations_snapshot"],
+                    "answer_text": question["answer_text"],
+                    "grading": question["grading"],
+                    "score": question["score"],
+                }
+                for question in questions
+            ]
+        }
+        await db.insert(
+            "quiz_attempts",
+            {
+                "quiz_id": quiz_id,
+                "child_id": child_id,
+                "session_id": quiz_record["session_id"],
+                "score": score,
+                "rubric": snapshot,
+            },
+        )
+    rows = await db.update(
+        "quizzes",
+        {"id": f"eq.{quiz_id}", "child_id": f"eq.{child_id}"},
+        {"status": "completed", "completed_at": datetime.now(timezone.utc).isoformat()},
+    )
+    if not rows:
+        raise HTTPException(status_code=409, detail="Quiz is no longer available")
+
+
+@app.post(
+    "/quizzes/{quiz_id}/questions/{question_id}/answer",
+    response_model=QuizOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def answer_quiz_question(
+    quiz_id: uuid.UUID,
+    question_id: uuid.UUID,
+    body: QuizAnswerIn,
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    quiz_record = await db.select_one(
+        "quizzes",
+        {
+            "id": f"eq.{quiz_id}",
+            "child_id": f"eq.{user.id}",
+            "select": "id,session_id,status,created_at,completed_at",
+        },
+    )
+    if not quiz_record:
+        raise HTTPException(status_code=404, detail="Not found")
+    if quiz_record["status"] != "in_progress":
+        raise HTTPException(status_code=409, detail="Quiz is already complete")
+    await _quiz_session_for_child(user.id, uuid.UUID(quiz_record["session_id"]))
+    await _require_note_processing_consent(user.id)
+
+    question = await db.select_one(
+        "quiz_questions",
+        {
+            "id": f"eq.{question_id}",
+            "quiz_id": f"eq.{quiz_id}",
+            "child_id": f"eq.{user.id}",
+            "select": (
+                "id,question_type,question_text,choices,answer_key,rubric,"
+                "answer_text,grading,score"
+            ),
+        },
+    )
+    if not question:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    answer = body.answer
+    if question["answer_text"] is not None:
+        if question["answer_text"] != answer:
+            raise HTTPException(status_code=409, detail="Question already answered")
+    else:
+        if question["question_type"] == "multiple_choice":
+            if answer not in question["choices"]:
+                raise HTTPException(status_code=422, detail="Select one of the listed choices")
+            correct = answer == question["answer_key"]
+            grading = {"correct": correct}
+            score = 100.0 if correct else 0.0
+        else:
+            _require_anthropic_configuration()
+            await _require_note_processing_consent(user.id)
+            grade = await _run_quiz_model(
+                quiz_service.grade_answer,
+                question["rubric"],
+                answer,
+            )
+            grading = grade
+            score = grade["score"]
+        rows = await db.update(
+            "quiz_questions",
+            {
+                "id": f"eq.{question_id}",
+                "quiz_id": f"eq.{quiz_id}",
+                "child_id": f"eq.{user.id}",
+                "answer_text": "is.null",
+            },
+            {
+                "answer_text": answer,
+                "grading": grading,
+                "score": score,
+                "answered_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        if not rows:
+            raise HTTPException(status_code=409, detail="Question was answered concurrently")
+
+    await _ensure_quiz_follow_up(quiz_record, user.id)
+    await _complete_quiz_if_ready(quiz_record, user.id)
+    refreshed = await db.select_one(
+        "quizzes",
+        {
+            "id": f"eq.{quiz_id}",
+            "child_id": f"eq.{user.id}",
+            "select": "id,session_id,status,created_at,completed_at",
+        },
+    )
+    if not refreshed:
+        raise HTTPException(status_code=502, detail="Quiz could not be loaded")
+    return await _quiz_response(refreshed, user.id)
 
 
 @app.post(

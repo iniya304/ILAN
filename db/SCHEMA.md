@@ -9,7 +9,8 @@ Migrations, applied in order in the Supabase SQL Editor (later: `supabase/migrat
 5. `06_monitoring_alerts.sql`: parent-managed blocked domains, violation counts, and missed-heartbeat alerts
 6. `07_note_chunks.sql`: heading-aware chunks and vector-ready storage for uploaded notes
 7. `08_note_retrieval.sql`: service-role-only RPCs for session-scoped corpus and dense retrieval
-8. `09_note_processing_consent.sql`: parent/child consent state for future external note processing
+8. `09_note_processing_consent.sql`: parent/child consent state for external note processing
+9. `10_quiz_pipeline.sql`: consent-gated quiz, question, citation, and grade storage
 
 ```mermaid
 erDiagram
@@ -19,12 +20,16 @@ erDiagram
   PROFILES ||--o{ SESSIONS : runs
   SESSIONS ||--o{ EVENTS : logs
   SESSIONS ||--o{ QUIZ_ATTEMPTS : "may have"
+  SESSIONS ||--o| QUIZZES : generates
+  QUIZZES ||--o{ QUIZ_QUESTIONS : contains
   SESSIONS ||--o{ SESSION_TOPICS : covers
   SESSIONS ||--o{ SESSION_ALERTS : triggers
   TOPICS ||--o{ SESSION_TOPICS : "appears in"
   PROFILES ||--o{ TOPICS : studies
   PROFILES ||--o{ NOTES : uploads
   NOTES ||--o{ NOTE_CHUNKS : indexes
+  NOTE_CHUNKS ||--o{ QUESTION_CHUNKS : supports
+  QUIZ_QUESTIONS ||--o{ QUESTION_CHUNKS : cites
   PROFILES ||--o{ NOTE_PROCESSING_CONSENTS : grants
   PROFILES ||--o{ SITE_RULES : configures
   PROFILES ||--o{ SESSION_ALERTS : receives
@@ -51,11 +56,13 @@ erDiagram
 `quiz_attempts(session_id)`, `notes(child_id, created_at desc)`, `export_jobs(child_id, created_at desc)`,
 `audit_log(child_id, created_at desc)`, `session_topics(topic_id)`, unique `topics(child_id, lower(name))`.
 `note_chunks(child_id, note_id)` and a partial HNSW cosine index over non-null `note_chunks.embedding`.
+`quizzes(child_id, created_at desc)`, `quiz_questions(quiz_id, position)`, and
+`question_chunks(note_id, chunk_index)`.
 Primary-key and unique constraints are indexed by Postgres automatically; plain foreign keys are not.
 
 ## Tables still to add (with the feature that needs them)
 
-- Quiz pipeline: `quizzes`, `quiz_questions`, and a `question_chunks` junction remain to be added. External note processing must check for current consent from the child and at least one linked parent.
+- Quiz pipeline tables are added in migration 10. Completed attempts snapshot question text, rubric grades, answer excerpts, and citations so results remain explainable if notes are later deleted.
 - Rewards: `points_ledger`, `rewards`, `badges`.
 - Reports: `daily_reports`. Adaptive quizzing: `topic_mastery` (child, topic).
 - Parent deletion with 7-day grace: `deletion_requests`.
