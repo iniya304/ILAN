@@ -3,8 +3,10 @@ import secrets
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import PurePosixPath
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+import pymupdf
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -15,11 +17,18 @@ from .schemas import (
     EventIn,
     MemberCreate,
     MemberCreated,
+    MAX_EXTRACTED_CHARS,
+    MAX_PDF_PAGES,
+    MAX_UPLOAD_BYTES,
+    NoteUploadOut,
     SessionEndIn,
     SessionEndOut,
     SessionOut,
+    SessionStartIn,
     StudySettingsIn,
     StudySettingsOut,
+    check_upload,
+    clean_text,
 )
 from .security import AuthUser, ip_rate_limit, require_role, user_rate_limit
 
@@ -151,6 +160,63 @@ def _used_study_time(sessions: list[dict], window_start: datetime, now: datetime
     return used
 
 
+async def _active_session_for_child(child_id: str, session_id: uuid.UUID) -> dict:
+    session = await db.select_one(
+        "sessions",
+        {
+            "id": f"eq.{session_id}",
+            "child_id": f"eq.{child_id}",
+            "select": "id,planned_minutes,started_at,status",
+        },
+    )
+    if not session:
+        raise HTTPException(status_code=404, detail="Not found")
+    if session["status"] != "active":
+        raise HTTPException(status_code=409, detail="Session is no longer active")
+    now = datetime.now(timezone.utc)
+    if _session_expired(session, now):
+        await _complete_expired_session(child_id, str(session_id), now)
+        raise HTTPException(status_code=409, detail="Study duration has elapsed")
+    return session
+
+
+def _extract_note_text(filename: str, content: bytes) -> str:
+    if PurePosixPath(filename).suffix.lower() != ".pdf":
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=422, detail="Text files must use UTF-8 encoding") from exc
+        text = clean_text(text)
+    else:
+        try:
+            document = pymupdf.open(stream=content, filetype="pdf")
+        except pymupdf.FileDataError as exc:
+            raise HTTPException(status_code=422, detail="Invalid PDF file") from exc
+        with document:
+            if document.needs_pass:
+                raise HTTPException(status_code=422, detail="Password-protected PDFs are not supported")
+            if document.page_count > MAX_PDF_PAGES:
+                raise HTTPException(status_code=413, detail="PDF exceeds the page limit")
+            parts: list[str] = []
+            total_chars = 0
+            for page in document:
+                part = page.get_text()
+                total_chars += len(part)
+                if total_chars > MAX_EXTRACTED_CHARS:
+                    raise HTTPException(status_code=413, detail="Extracted text exceeds the size limit")
+                parts.append(part)
+            text = clean_text("\n".join(parts))
+
+    if not text:
+        raise HTTPException(
+            status_code=422,
+            detail="No extractable text found; scanned PDFs are not supported",
+        )
+    if len(text) > MAX_EXTRACTED_CHARS:
+        raise HTTPException(status_code=413, detail="Extracted text exceeds the size limit")
+    return text
+
+
 async def _complete_expired_session(child_id: str, session_id: str, ended_at: datetime) -> None:
     rows = await db.update(
         "sessions",
@@ -171,6 +237,7 @@ async def _complete_expired_session(child_id: str, session_id: str, ended_at: da
 
 @app.post("/sessions/start", response_model=SessionOut, dependencies=[Depends(ip_rate_limit)])
 async def start_session(
+    body: SessionStartIn | None = None,
     user: AuthUser = Depends(require_role("child")),
     _: None = Depends(user_rate_limit("10/minute")),
 ):
@@ -181,14 +248,27 @@ async def start_session(
         {
             "child_id": f"eq.{user.id}",
             "status": "eq.active",
-            "select": "id,planned_minutes,started_at",
+            "select": "id,planned_minutes,started_at,syllabus_text",
         },
     )
     if active:
         if not _session_expired(active, now):
+            if body and not active.get("syllabus_text"):
+                rows = await db.update(
+                    "sessions",
+                    {"id": f"eq.{active['id']}", "child_id": f"eq.{user.id}", "status": "eq.active"},
+                    {"syllabus_text": body.syllabus_text},
+                )
+                if not rows:
+                    raise HTTPException(status_code=409, detail="Session is no longer active")
+                active["syllabus_text"] = body.syllabus_text
+            elif body and active["syllabus_text"] != body.syllabus_text:
+                raise HTTPException(status_code=409, detail="An active session already has a different syllabus")
             return active
         await _complete_expired_session(user.id, active["id"], now)
 
+    if body is None:
+        raise HTTPException(status_code=422, detail="A syllabus is required to start a session")
     setting = await db.select_one("study_settings", {"child_id": f"eq.{user.id}", "select": "duration_minutes"})
     if not setting:
         raise HTTPException(status_code=409, detail="No study duration set")
@@ -211,10 +291,79 @@ async def start_session(
 
     row = await db.insert(
         "sessions",
-        {"child_id": user.id, "planned_minutes": remaining_minutes, "status": "active"},
+        {
+            "child_id": user.id,
+            "planned_minutes": remaining_minutes,
+            "status": "active",
+            "syllabus_text": body.syllabus_text,
+        },
     )
     await db.insert("audit_log", {"actor_id": user.id, "child_id": user.id, "action": "session_started"})
     return row
+
+
+@app.post(
+    "/sessions/notes",
+    response_model=NoteUploadOut,
+    status_code=201,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def upload_note(
+    session_id: uuid.UUID = Form(),
+    file: UploadFile = File(),
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("5/minute")),
+):
+    session = await _active_session_for_child(user.id, session_id)
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="file too large")
+    try:
+        filename = check_upload(file.filename or "", content[:8], len(content))
+    except ValueError as exc:
+        status_code = 413 if str(exc) == "file too large" else 422
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+    text = _extract_note_text(filename, content)
+    suffix = PurePosixPath(filename).suffix.lower()
+    content_type = {
+        ".pdf": "application/pdf",
+        ".txt": "text/plain",
+        ".md": "text/markdown",
+    }[suffix]
+    storage_path = f"{user.id}/{uuid.uuid4().hex}_{filename}"
+    await db.upload_storage_object("notes", storage_path, content, content_type)
+
+    try:
+        note = await db.insert(
+            "notes",
+            {
+                "child_id": user.id,
+                "session_id": str(session["id"]),
+                "filename": filename,
+                "storage_path": storage_path,
+                "extracted_text": text,
+            },
+        )
+    except Exception as exc:
+        try:
+            await db.delete_storage_object("notes", storage_path)
+        except HTTPException as cleanup_error:
+            log.error(
+                "note metadata failed and storage cleanup failed status=%s",
+                cleanup_error.status_code,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="Note upload could not be saved or cleaned up",
+            ) from exc
+        raise
+    return {
+        "id": note["id"],
+        "filename": filename,
+        "extracted_chars": len(text),
+        "created_at": note["created_at"],
+    }
 
 
 @app.post(
@@ -283,23 +432,7 @@ async def ingest_event(
     user: AuthUser = Depends(require_role("child")),
     _: None = Depends(user_rate_limit("120/minute")),
 ):
-    # Ownership check: a child can only write to their own active session.
-    session = await db.select_one(
-        "sessions",
-        {
-            "id": f"eq.{body.session_id}",
-            "child_id": f"eq.{user.id}",
-            "select": "id,planned_minutes,started_at,status",
-        },
-    )
-    if not session:
-        raise HTTPException(status_code=404, detail="Not found")  # same answer for "not yours" and "missing"
-    if session["status"] != "active":
-        raise HTTPException(status_code=409, detail="Session is no longer active")
-    now = datetime.now(timezone.utc)
-    if _session_expired(session, now):
-        await _complete_expired_session(user.id, str(body.session_id), now)
-        raise HTTPException(status_code=409, detail="Study duration has elapsed")
+    await _active_session_for_child(user.id, body.session_id)
     await db.insert(
         "events",
         {"child_id": user.id, "session_id": str(body.session_id), "type": body.type, "payload": body.payload},

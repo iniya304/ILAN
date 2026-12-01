@@ -1,0 +1,200 @@
+import asyncio
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pymupdf
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from app import db
+from app.main import app
+from app.security import AuthUser, get_current_user
+
+
+@pytest.fixture
+def note_api(monkeypatch):
+    child_id = str(uuid.uuid4())
+    session_id = str(uuid.uuid4())
+    store = {
+        "child_id": child_id,
+        "session_id": session_id,
+        "session": {
+            "id": session_id,
+            "child_id": child_id,
+            "planned_minutes": 45,
+            "started_at": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(),
+            "status": "active",
+        },
+        "metadata": None,
+        "uploads": [],
+        "deletes": [],
+    }
+
+    async def select_one(table, params):
+        assert table == "sessions"
+        if (
+            params["id"] == f"eq.{store['session_id']}"
+            and params["child_id"] == f"eq.{store['child_id']}"
+        ):
+            return store["session"]
+        return None
+
+    async def insert(table, row):
+        assert table == "notes"
+        store["metadata"] = row
+        return {
+            **row,
+            "id": str(uuid.uuid4()),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    async def upload(bucket, path, content, content_type):
+        store["uploads"].append((bucket, path, content, content_type))
+
+    async def delete(bucket, path):
+        store["deletes"].append((bucket, path))
+
+    monkeypatch.setattr(db, "select_one", select_one)
+    monkeypatch.setattr(db, "insert", insert)
+    monkeypatch.setattr(db, "upload_storage_object", upload)
+    monkeypatch.setattr(db, "delete_storage_object", delete)
+    app.dependency_overrides[get_current_user] = lambda: AuthUser(id=child_id, role="child")
+    client = TestClient(app, raise_server_exceptions=False)
+    yield client, store
+    app.dependency_overrides.clear()
+
+
+def upload(client, session_id, filename, content, content_type="application/octet-stream"):
+    return client.post(
+        "/sessions/notes",
+        data={"session_id": session_id},
+        files={"file": (filename, content, content_type)},
+    )
+
+
+def test_text_note_upload_is_stored_with_extracted_text_and_session(note_api):
+    client, store = note_api
+
+    response = upload(client, store["session_id"], "lesson.md", b"\xef\xbb\xbf  Algebra basics\n")
+
+    assert response.status_code == 201
+    assert response.json()["filename"] == "lesson.md"
+    assert response.json()["extracted_chars"] == len("Algebra basics")
+    assert store["metadata"]["session_id"] == store["session_id"]
+    assert store["metadata"]["child_id"] == store["child_id"]
+    assert store["metadata"]["extracted_text"] == "Algebra basics"
+    bucket, path, content, content_type = store["uploads"][0]
+    assert bucket == "notes"
+    assert path.startswith(store["child_id"] + "/")
+    assert content == b"\xef\xbb\xbf  Algebra basics\n"
+    assert content_type == "text/markdown"
+
+
+def test_pdf_note_upload_extracts_text(note_api):
+    client, store = note_api
+    document = pymupdf.open()
+    document.new_page().insert_text((72, 72), "A PDF topic")
+    pdf_content = document.tobytes()
+    document.close()
+
+    response = upload(client, store["session_id"], "lesson.pdf", pdf_content)
+
+    assert response.status_code == 201
+    assert "A PDF topic" in store["metadata"]["extracted_text"]
+
+
+def test_scanned_or_blank_pdf_is_rejected(note_api):
+    client, store = note_api
+    document = pymupdf.open()
+    document.new_page()
+    pdf_content = document.tobytes()
+    document.close()
+
+    response = upload(client, store["session_id"], "scan.pdf", pdf_content)
+
+    assert response.status_code == 422
+    assert not store["uploads"]
+
+
+def test_malformed_pdf_is_rejected(note_api):
+    client, store = note_api
+
+    response = upload(client, store["session_id"], "broken.pdf", b"%PDF-1.7 broken")
+
+    assert response.status_code == 422
+    assert not store["uploads"]
+
+
+def test_note_upload_requires_owned_active_session(note_api):
+    client, store = note_api
+    store["child_id"] = str(uuid.uuid4())
+
+    response = upload(client, store["session_id"], "lesson.txt", b"Algebra")
+
+    assert response.status_code == 404
+    assert not store["uploads"]
+
+
+def test_note_upload_requires_active_session(note_api):
+    client, store = note_api
+    store["session"]["status"] = "completed"
+
+    response = upload(client, store["session_id"], "lesson.txt", b"Algebra")
+
+    assert response.status_code == 409
+    assert not store["uploads"]
+
+
+def test_note_upload_rejects_oversized_file(note_api):
+    from app.schemas import MAX_UPLOAD_BYTES
+
+    client, store = note_api
+
+    response = upload(client, store["session_id"], "lesson.txt", b"x" * (MAX_UPLOAD_BYTES + 1))
+
+    assert response.status_code == 413
+    assert not store["uploads"]
+
+
+def test_failed_metadata_insert_deletes_uploaded_object(note_api, monkeypatch):
+    client, store = note_api
+
+    async def fail_insert(_table, _row):
+        assert _table == "notes"
+        assert _row["filename"] == "lesson.txt"
+        raise HTTPException(status_code=502, detail="Upstream error")
+
+    monkeypatch.setattr(db, "insert", fail_insert)
+    response = upload(client, store["session_id"], "lesson.txt", b"Algebra")
+
+    assert response.status_code == 502
+    assert len(store["uploads"]) == 1
+    assert store["deletes"] == [("notes", store["uploads"][0][1])]
+
+
+def test_storage_client_uploads_bytes_and_deletes_encoded_path(monkeypatch):
+    requests = []
+
+    async def handler(request):
+        requests.append(request)
+        if request.method == "POST":
+            assert request.content == b"lesson text"
+            assert request.headers["content-type"] == "text/plain"
+            assert request.headers["x-upsert"] == "false"
+        return httpx.Response(200, json={"ok": True})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(db, "client", client)
+    monkeypatch.setattr(db.settings, "supabase_service_role_key", SecretStr("sb_secret_test"))
+    try:
+        asyncio.run(db.upload_storage_object("notes", "child/folder name.txt", b"lesson text", "text/plain"))
+        asyncio.run(db.delete_storage_object("notes", "child/folder name.txt"))
+    finally:
+        asyncio.run(client.aclose())
+
+    assert [request.method for request in requests] == ["POST", "DELETE"]
+    assert all("folder%20name.txt" in str(request.url) for request in requests)
+    assert all(request.headers["apikey"] == "sb_secret_test" for request in requests)

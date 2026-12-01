@@ -5,6 +5,7 @@ Migrations, applied in order in the Supabase SQL Editor (later: `supabase/migrat
 1. `01_schema_rls.sql`: tables, Row Level Security, storage policies
 2. `02_integrity_indexes_retention.sql`: integrity constraints, topics junction, indexes, 60-day purge
 3. `04_backend_settings_audit.sql`: preserve the acting parent when the service-role API writes duration settings
+4. `05_session_syllabus_notes.sql`: session syllabus and session-linked extracted note text
 
 ```mermaid
 erDiagram

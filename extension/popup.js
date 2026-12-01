@@ -73,6 +73,7 @@ function showStatus(state) {
     `Planned duration: ${state.plannedMinutes} minutes`,
     `Started: ${new Date(state.startedAt).toLocaleString()}`,
   ];
+  if (state.syllabusText) lines.push(`Syllabus: ${state.syllabusText}`);
   if (active) {
     lines.push(`Last heartbeat: ${state.lastHeartbeatAt ? new Date(state.lastHeartbeatAt).toLocaleTimeString() : "waiting"}`);
   } else if (state.endedAt) {
@@ -102,16 +103,18 @@ startButton.addEventListener("click", async () => {
     const publishableKey = document.getElementById("publishable-key").value.trim();
     const email = document.getElementById("email").value.trim();
     const password = document.getElementById("password").value;
+    const syllabusText = document.getElementById("syllabus").value.trim();
     if (!publishableKey || !email || !password) {
       throw new Error("Enter the publishable key, child account email, and password.");
     }
+    if (!syllabusText) throw new Error("Enter today's syllabus before starting a session.");
 
     await requestServerPermissions(apiUrl, supabaseUrl);
     const config = { apiUrl, supabaseUrl, publishableKey };
     const tokens = await signIn(config, email, password);
     document.getElementById("password").value = "";
 
-    const response = await chrome.runtime.sendMessage({ type: "start_session", config, tokens });
+    const response = await chrome.runtime.sendMessage({ type: "start_session", config, tokens, syllabusText });
     if (!response || !response.ok) throw new Error(response?.error || "Could not start session.");
     showStatus(response.state);
   } catch (error) {

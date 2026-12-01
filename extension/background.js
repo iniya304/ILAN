@@ -131,11 +131,15 @@ async function recordActiveTab(tabId) {
   }
 }
 
-async function startSession({ config, tokens }) {
+async function startSession({ config, tokens, syllabusText }) {
   await chrome.storage.session.set({ [CONFIG_KEY]: config, [TOKEN_KEY]: tokens });
   const response = await fetch(apiUrl(config, "/sessions/start"), {
     method: "POST",
-    headers: { Authorization: `Bearer ${tokens.accessToken}` },
+    headers: {
+      Authorization: `Bearer ${tokens.accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ syllabus_text: syllabusText }),
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -147,6 +151,7 @@ async function startSession({ config, tokens }) {
       sessionId: result.id,
       startedAt: result.started_at,
       plannedMinutes: result.planned_minutes,
+      syllabusText: result.syllabus_text,
       status: "active",
       lastHeartbeatAt: null,
       lastError: null,

@@ -96,7 +96,11 @@ async def main() -> None:
                              json={"member_role": "child", "email": f"x-{tag}@example.com", "display_name": "X"})
             check("child can NOT create members", r.status_code == 403, f"status {r.status_code}")
 
-            r = await c.post(f"{API}/sessions/start", headers={"Authorization": f"Bearer {child_token}"})
+            r = await c.post(
+                f"{API}/sessions/start",
+                headers={"Authorization": f"Bearer {child_token}"},
+                json={"syllabus_text": "Smoke test topics"},
+            )
             started = r.status_code == 200 and r.json().get("planned_minutes") == 45
             check("child starts a session; server applies the parent's 45 minutes", started, f"status {r.status_code}")
             if started:

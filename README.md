@@ -127,7 +127,7 @@ python -m pytest tests          # backend tests
 
 1. Create a Supabase project and copy its URL, publishable key and secret key.
 2. Copy `backend/.env.example` to `backend/.env` and fill in the values. Never commit `.env`.
-3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, and `db/04_backend_settings_audit.sql`, then create a **private** Storage bucket named `notes`.
+3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, `db/04_backend_settings_audit.sql`, and `db/05_session_syllabus_notes.sql`, then create a **private** Storage bucket named `notes`.
 4. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
 
 ## Project structure
@@ -146,6 +146,7 @@ SECURITY.md     Security design, key handling, test coverage and gaps
 - ILAN detects tampering and cheating but cannot prevent it. A student with admin rights or a second device can bypass any browser-based tool.
 - Mobile devices are out of scope.
 - Quizzes reduce cheating but are not proof of studying: a phone can still be used to look up answers.
+- Note uploads accept PDF, plain text, and Markdown files. Text-based PDFs are extracted; scanned PDFs and OCR are not supported yet.
 - Camera signals show that a face is present, not that the student is studying, and they are noisy in poor light.
 - With data from a single student, there is no meaningful machine-learning prediction. Statistics will stay simple and clearly labeled.
 

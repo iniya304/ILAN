@@ -53,6 +53,19 @@ class SessionOut(BaseModel):
     id: UUID
     planned_minutes: int
     started_at: datetime
+    syllabus_text: str | None = None
+
+
+class SessionStartIn(StrictModel):
+    syllabus_text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("syllabus_text")
+    @classmethod
+    def _clean_syllabus(cls, value: str) -> str:
+        value = clean_text(value)
+        if not value:
+            raise ValueError("syllabus_text is empty")
+        return value
 
 
 class SessionEndIn(StrictModel):
@@ -73,6 +86,13 @@ class StudySettingsOut(BaseModel):
     child_id: UUID
     duration_minutes: int
     updated_at: datetime
+
+
+class NoteUploadOut(BaseModel):
+    id: UUID
+    filename: str
+    extracted_chars: int
+    created_at: datetime
 
 
 class SyllabusIn(StrictModel):
@@ -112,6 +132,8 @@ class MemberCreated(BaseModel):
 
 # ---- File uploads (call this from the notes-upload endpoint) -------------------------
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_EXTRACTED_CHARS = 250_000
+MAX_PDF_PAGES = 300
 ALLOWED_EXTENSIONS = {".pdf", ".txt", ".md"}
 
 

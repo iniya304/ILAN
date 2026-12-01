@@ -1,6 +1,7 @@
 """Thin PostgREST client. Uses the service-role key, so every caller MUST authorize first.
 Errors are logged without bodies and re-raised as generic messages (no DB details leak)."""
 import logging
+from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException
@@ -75,6 +76,40 @@ async def upsert(table: str, row: dict) -> dict:
             prefer="resolution=merge-duplicates,return=representation",
         )
     )[0]
+
+
+def _storage_object_url(bucket: str, path: str) -> str:
+    encoded_path = "/".join(quote(part, safe="") for part in path.split("/"))
+    return f"{base_url()}/storage/v1/object/{quote(bucket, safe='')}/{encoded_path}"
+
+
+async def upload_storage_object(bucket: str, path: str, content: bytes, content_type: str) -> None:
+    try:
+        response = await client.post(
+            _storage_object_url(bucket, path),
+            content=content,
+            headers={**service_headers(), "Content-Type": content_type, "x-upsert": "false"},
+        )
+    except httpx.HTTPError as exc:
+        log.error("storage upload unreachable bucket=%s", bucket)
+        raise HTTPException(status_code=503, detail="Service unavailable") from exc
+    if response.status_code >= 400:
+        log.error("storage upload error bucket=%s status=%s", bucket, response.status_code)
+        raise HTTPException(status_code=502, detail="Upstream error")
+
+
+async def delete_storage_object(bucket: str, path: str) -> None:
+    try:
+        response = await client.delete(
+            _storage_object_url(bucket, path),
+            headers=service_headers(),
+        )
+    except httpx.HTTPError as exc:
+        log.error("storage delete unreachable bucket=%s", bucket)
+        raise HTTPException(status_code=503, detail="Service unavailable") from exc
+    if response.status_code >= 400:
+        log.error("storage delete error bucket=%s status=%s", bucket, response.status_code)
+        raise HTTPException(status_code=502, detail="Upstream error")
 
 
 async def close() -> None:

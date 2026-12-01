@@ -87,6 +87,7 @@ def active_session(minutes_ago=5):
         "id": SESSION_ID,
         "planned_minutes": 45,
         "started_at": started_at.isoformat(),
+        "syllabus_text": "Algebra",
         "status": "active",
     }
 
@@ -95,7 +96,7 @@ def test_start_resumes_existing_active_session(client, backend):
     login_as(CHILD)
     backend["active"] = active_session()
 
-    response = client.post("/sessions/start")
+    response = client.post("/sessions/start", json={"syllabus_text": "Algebra"})
 
     assert response.status_code == 200
     assert response.json()["id"] == SESSION_ID
@@ -106,7 +107,7 @@ def test_start_completes_expired_session_before_creating_another(client, backend
     login_as(CHILD)
     backend["active"] = active_session(minutes_ago=1500)
 
-    response = client.post("/sessions/start")
+    response = client.post("/sessions/start", json={"syllabus_text": "Algebra"})
 
     assert response.status_code == 200
     assert response.json()["id"] == NEW_SESSION_ID
@@ -130,7 +131,7 @@ def test_new_session_uses_only_remaining_24_hour_budget(client, backend):
         }
     ]
 
-    response = client.post("/sessions/start")
+    response = client.post("/sessions/start", json={"syllabus_text": "Algebra"})
 
     assert response.status_code == 200
     assert response.json()["planned_minutes"] == 25
@@ -150,11 +151,42 @@ def test_new_session_is_rejected_when_24_hour_budget_is_used(client, backend):
         }
     ]
 
-    response = client.post("/sessions/start")
+    response = client.post("/sessions/start", json={"syllabus_text": "Algebra"})
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Study time for the last 24 hours has been used"
     assert not [entry for entry in backend["inserts"] if entry[0] == "sessions"]
+
+
+def test_start_requires_nonempty_syllabus_for_new_session(client, backend):
+    login_as(CHILD)
+
+    response = client.post("/sessions/start", json={"syllabus_text": "  "})
+
+    assert response.status_code == 422
+    assert not [entry for entry in backend["inserts"] if entry[0] == "sessions"]
+
+
+def test_start_rejects_different_syllabus_when_resuming(client, backend):
+    login_as(CHILD)
+    backend["active"] = active_session()
+
+    response = client.post("/sessions/start", json={"syllabus_text": "Geometry"})
+
+    assert response.status_code == 409
+    assert backend["active"]["syllabus_text"] == "Algebra"
+
+
+def test_start_backfills_syllabus_for_existing_active_session(client, backend):
+    login_as(CHILD)
+    backend["active"] = active_session()
+    backend["active"].pop("syllabus_text")
+
+    response = client.post("/sessions/start", json={"syllabus_text": "Algebra"})
+
+    assert response.status_code == 200
+    assert response.json()["syllabus_text"] == "Algebra"
+    assert backend["active"]["syllabus_text"] == "Algebra"
 
 
 def test_expired_session_rejects_events_and_is_completed(client, backend):

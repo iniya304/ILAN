@@ -8,7 +8,8 @@
       body { width: 340px; margin: 0; padding: 16px; color: #172033; font: 14px system-ui, sans-serif; }
       h1 { margin: 0 0 12px; font-size: 18px; }
       label { display: block; margin: 10px 0 4px; font-weight: 600; }
-      input { box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid #aeb8c8; border-radius: 5px; }
+      input, textarea { box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid #aeb8c8; border-radius: 5px; font: inherit; }
+      textarea { min-height: 72px; resize: vertical; }
       button { width: 100%; margin-top: 14px; padding: 9px; border: 0; border-radius: 5px; background: #2456a6; color: white; font: inherit; font-weight: 600; cursor: pointer; }
       button:disabled { opacity: .55; cursor: default; }
       #status { margin-top: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -29,6 +30,9 @@
       <input id="email" type="email" autocomplete="username">
       <label for="password">Password</label>
       <input id="password" type="password" autocomplete="current-password">
+      <label for="syllabus">Today's syllabus</label>
+      <textarea id="syllabus" maxlength="2000" required placeholder="Enter the topics to study"></textarea>
+      <p class="hint">Required for a new session. Keep the same syllabus when resuming an active session.</p>
       <p class="hint">The password is used to sign in and is not saved. Tokens are kept only for this browser session.</p>
       <button id="start">Sign in and start session</button>
     </section>
