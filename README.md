@@ -87,7 +87,7 @@ Privacy principles: monitoring is agreed openly with the student, raw camera fra
 | Backend security baseline (auth, roles, rate limits, validation, errors) | Done and tested |
 | Frontend auth helpers (logout, idle timeout) | Written, not yet integrated |
 | Chrome extension: session start/end, tab tracking, heartbeat | In progress; blocklist and violations pending |
-| Parent dashboard: duration, live status, reports | Planned |
+| Parent dashboard: duration, live status, reports | Planned; parent duration API is available |
 | Notes upload and RAG pipeline | Planned |
 | Rubric-graded quizzes with follow-up questions | Planned |
 | Semantic relevance detector | Planned |
@@ -127,7 +127,7 @@ python -m pytest tests          # backend tests
 
 1. Create a Supabase project and copy its URL, publishable key and secret key.
 2. Copy `backend/.env.example` to `backend/.env` and fill in the values. Never commit `.env`.
-3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, then `db/02_integrity_indexes_retention.sql`, and create a **private** Storage bucket named `notes`.
+3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, and `db/04_backend_settings_audit.sql`, then create a **private** Storage bucket named `notes`.
 4. Start the API: `uvicorn app.main:app --reload`, then open `http://localhost:8000/docs`.
 
 ## Project structure
@@ -135,6 +135,7 @@ python -m pytest tests          # backend tests
 ```
 backend/        FastAPI app (auth, roles, rate limits, validation) and tests
 db/             Migrations (schema, Row Level Security, integrity, retention), design notes in SCHEMA.md, and database tests
+extension/      Manifest V3 session monitor
 frontend/lib/   Supabase auth helpers (logout, idle timeout, API client)
 scripts/        Secret scanner
 SECURITY.md     Security design, key handling, test coverage and gaps

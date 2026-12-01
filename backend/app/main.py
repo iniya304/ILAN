@@ -11,7 +11,16 @@ from fastapi.responses import JSONResponse
 
 from . import admin, db
 from .config import get_settings
-from .schemas import EventIn, MemberCreate, MemberCreated, SessionEndIn, SessionEndOut, SessionOut
+from .schemas import (
+    EventIn,
+    MemberCreate,
+    MemberCreated,
+    SessionEndIn,
+    SessionEndOut,
+    SessionOut,
+    StudySettingsIn,
+    StudySettingsOut,
+)
 from .security import AuthUser, ip_rate_limit, require_role, user_rate_limit
 
 settings = get_settings()
@@ -36,7 +45,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,  # dashboard origin only; the extension's service worker is not subject to CORS
     allow_origins=settings.allowed_origins,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT"],
     allow_headers=["Authorization", "Content-Type"],
     allow_credentials=False,
 )
@@ -71,6 +80,37 @@ async def unhandled(request: Request, exc: Exception):
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.put(
+    "/children/{child_id}/study-settings",
+    response_model=StudySettingsOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def set_study_settings(
+    child_id: uuid.UUID,
+    body: StudySettingsIn,
+    user: AuthUser = Depends(require_role("parent")),
+    _: None = Depends(user_rate_limit("20/minute")),
+):
+    link = await db.select_one(
+        "family_links",
+        {
+            "parent_id": f"eq.{user.id}",
+            "member_id": f"eq.{child_id}",
+            "member_role": "eq.child",
+            "select": "member_id",
+        },
+    )
+    if not link:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    setting = {
+        "child_id": str(child_id),
+        "duration_minutes": body.duration_minutes,
+        "updated_by": user.id,
+    }
+    return await db.upsert("study_settings", setting)
 
 
 def _session_datetime(value: str | datetime) -> datetime:

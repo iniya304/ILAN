@@ -65,6 +65,16 @@ class SessionEndOut(BaseModel):
     ended_at: datetime
 
 
+class StudySettingsIn(StrictModel):
+    duration_minutes: int = Field(ge=5, le=480)
+
+
+class StudySettingsOut(BaseModel):
+    child_id: UUID
+    duration_minutes: int
+    updated_at: datetime
+
+
 class SyllabusIn(StrictModel):
     session_id: UUID
     topics: str = Field(min_length=1, max_length=2000)

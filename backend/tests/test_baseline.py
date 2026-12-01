@@ -16,6 +16,17 @@ def test_health_and_headers():
     assert r.status_code == 200 and r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["cache-control"] == "no-store"
 
+def test_study_settings_put_is_allowed_by_dashboard_cors():
+    r = c.options(
+        "/children/a1000000-0000-0000-0000-00000000000a/study-settings",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "PUT",
+            "Access-Control-Request-Headers": "authorization,content-type",
+        },
+    )
+    assert r.status_code == 200 and "PUT" in r.headers["access-control-allow-methods"]
+
 def test_docs_hidden_in_production():
     assert c.get("/docs").status_code == 404 and c.get("/openapi.json").status_code == 404
 

@@ -31,6 +31,7 @@ run "child uploads note as child B (expect denied)"   authenticated $CA "insert 
 run "parent uploads note (expect denied: not a child)" authenticated $PA "insert into notes (child_id, filename, storage_path) values ('$CA','a.pdf','$CA/a.pdf');"
 echo "--- AUDIT + EXPORTS"
 run "parentA edit leaves audit row w/ actor (expect 1)" authenticated $PA "update study_settings set duration_minutes=75 where child_id='$CA'; select count(*) from audit_log where actor_id='$PA';"
+run "backend settings write preserves parent actor" postgres $PA "select set_config('request.jwt.claims','{}',true); insert into study_settings (child_id,duration_minutes,updated_by) values ('$CA',77,'$PA') on conflict (child_id) do update set duration_minutes=excluded.duration_minutes,updated_by=excluded.updated_by; select actor_id::text from audit_log where child_id='$CA' and action='settings_changed' and detail->>'duration_minutes'='77' order by id desc limit 1;"
 su postgres -c "psql -q -d t -c \"set role authenticated; \" " >/dev/null 2>&1
 run "parentB sees audit rows about child A (expect 0)"  authenticated $PB "select count(*) from audit_log where child_id='$CA';"
 run "parentB sees audit rows about own child (expect >=1)" authenticated $PB "select count(*)>=1 from audit_log where child_id='$CB';"

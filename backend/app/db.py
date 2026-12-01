@@ -24,14 +24,21 @@ def service_headers() -> dict[str, str]:
     return {"apikey": key, "Authorization": f"Bearer {key}"}
 
 
-async def _call(method: str, table: str, *, params: dict | None = None, json: dict | None = None):
+async def _call(
+    method: str,
+    table: str,
+    *,
+    params: dict | None = None,
+    json: dict | None = None,
+    prefer: str = "return=representation",
+):
     try:
         r = await client.request(
             method,
             f"{base_url()}/rest/v1/{table}",
             params=params,
             json=json,
-            headers={**service_headers(), "Prefer": "return=representation"},
+            headers={**service_headers(), "Prefer": prefer},
         )
     except httpx.HTTPError:
         log.error("database unreachable table=%s", table)
@@ -57,6 +64,17 @@ async def update(table: str, params: dict, row: dict) -> list[dict]:
 
 async def insert(table: str, row: dict) -> dict:
     return (await _call("POST", table, json=row))[0]
+
+
+async def upsert(table: str, row: dict) -> dict:
+    return (
+        await _call(
+            "POST",
+            table,
+            json=row,
+            prefer="resolution=merge-duplicates,return=representation",
+        )
+    )[0]
 
 
 async def close() -> None:
