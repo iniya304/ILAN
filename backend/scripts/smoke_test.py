@@ -118,6 +118,7 @@ async def main() -> None:
             await db.close()
 
 
-asyncio.run(main())
-print(f"\n{sum(results)}/{len(results)} checks passed")
-sys.exit(0 if results and all(results) else 1)
+if __name__ == "__main__":
+    asyncio.run(main())
+    print(f"\n{sum(results)}/{len(results)} checks passed")
+    sys.exit(0 if results and all(results) else 1)
