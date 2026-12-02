@@ -14,7 +14,7 @@ Parental-control tools such as Google Family Link, Qustodio and Freedom block si
 
 1. **Meaning-based distraction detection.** A blocklist cannot separate a physics lecture from a gaming video on the same site. ILAN compares each page to the day's syllabus.
 2. **Learning verification.** Quizzes are generated from the student's own notes using retrieval-augmented generation (RAG), and descriptive answers are graded against a rubric with cited evidence.
-3. **Evidence instead of accusations.** ILAN never labels an answer "AI-written". It reports behavioral signals (paste events, typing rhythm, notes overlap, follow-up performance) and lets the parent decide.
+3. **Evidence instead of accusations.** With both parent and child opt-in, ILAN can save written-answer length, elapsed input time, keypress, correction, and paste counts. It never stores raw keystrokes or clipboard contents, and these uncalibrated summaries do not label answers or affect scores. Note-overlap and per-user baseline signals are not implemented yet.
 
 ## How it works
 
@@ -96,7 +96,7 @@ Quiz generation, groundedness verification, follow-up questions, and rubric grad
 | Parent and child consent records for external note processing | Implemented; earlier consent versions must be renewed when the disclosure changes |
 | RAG question generation, verification, rubric grading, and follow-up | Implemented in code; requires migration 10, local retrieval models, and Anthropic configuration; evaluation pending |
 | Semantic relevance detector | Opt-in on-device similarity scores wired to session events; calibration and labeled evaluation pending |
-| Authenticity signals (paste, typing rhythm, notes overlap) | Planned |
+| Authenticity signals | Written-answer length, elapsed input time, keypress, correction, and paste summaries; collection requires current parent and child opt-in. Signals are evidence only, not a calibrated authenticity judgment. Per-user baselines, notes overlap, and evaluation remain pending. |
 | Rewards, daily report, export, 60-day retention job | Planned |
 | Camera presence and focus estimate | Planned |
 | Real-world trial and write-up | Planned |
@@ -134,7 +134,7 @@ Scanned-PDF OCR also requires Tesseract 5 installed on the server and available 
 
 1. Create a Supabase project and copy its URL, publishable key and secret key.
 2. Copy `backend/.env.example` to `backend/.env` and fill in the values. Never commit `.env`.
-3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, `db/04_backend_settings_audit.sql`, `db/05_session_syllabus_notes.sql`, `db/06_monitoring_alerts.sql`, `db/07_note_chunks.sql`, `db/08_note_retrieval.sql`, `db/09_note_processing_consent.sql`, and `db/10_quiz_pipeline.sql`, then create a **private** Storage bucket named `notes`.
+3. In the Supabase SQL Editor, run `db/01_schema_rls.sql`, `db/02_integrity_indexes_retention.sql`, `db/04_backend_settings_audit.sql`, `db/05_session_syllabus_notes.sql`, `db/06_monitoring_alerts.sql`, `db/07_note_chunks.sql`, `db/08_note_retrieval.sql`, `db/09_note_processing_consent.sql`, `db/10_quiz_pipeline.sql`, and `db/11_authenticity_signals.sql`, then create a **private** Storage bucket named `notes`.
 4. Enable `pg_cron` and schedule `public.create_missed_heartbeat_alerts()` and `public.purge_old_events(60)` as documented in `db/06_monitoring_alerts.sql` and `db/02_integrity_indexes_retention.sql`.
 5. Add `ANTHROPIC_API_KEY` to `backend/.env` to enable quizzes. The key must remain server-side and must never use a `NEXT_PUBLIC_*` variable.
 6. Download the local embedding and reranker assets once: `python -m scripts.download_models` (run from `backend`; requires internet access to Hugging Face).

@@ -203,6 +203,8 @@ def quiz_api_with_consent(monkeypatch):
         "quiz": None,
         "questions": [],
         "question_chunks": [],
+        "authenticity_signal_consents": [],
+        "attempt": None,
     }
 
     async def select_one(table, params):
@@ -249,6 +251,8 @@ def quiz_api_with_consent(monkeypatch):
                     "updated_at": now,
                 },
             ]
+        if table == "authenticity_signal_consents":
+            return state["authenticity_signal_consents"]
         if table == "quiz_questions":
             return state["questions"]
         pytest.fail(f"Unexpected select_many table: {table}")
@@ -270,6 +274,9 @@ def quiz_api_with_consent(monkeypatch):
                 "completed_at": None,
             }
             return state["quiz"]
+        if table == "quiz_attempts":
+            state["attempt"] = {**row, "id": str(uuid.uuid4())}
+            return state["attempt"]
         if table == "quiz_questions":
             saved = {
                 **row,
@@ -277,6 +284,7 @@ def quiz_api_with_consent(monkeypatch):
                 "answer_text": None,
                 "grading": None,
                 "score": None,
+                "answer_signals": None,
                 "answered_at": None,
             }
             state["questions"].append(saved)
@@ -288,6 +296,9 @@ def quiz_api_with_consent(monkeypatch):
         state["question_chunks"].extend(rows)
 
     async def update(table, params, row):
+        if table == "quizzes":
+            state["quiz"].update(row)
+            return [state["quiz"]]
         assert table == "quiz_questions"
         question_id = params["id"].removeprefix("eq.")
         question = next(question for question in state["questions"] if question["id"] == question_id)
@@ -358,3 +369,140 @@ def test_multiple_choice_answers_are_graded_locally(quiz_api_with_consent, monke
     answered = next(item for item in response.json()["questions"] if item["id"] == question["id"])
     assert answered["score"] == 100
     assert answered["grading"] == {"correct": True}
+
+
+def test_written_answer_signals_require_both_consents(quiz_api_with_consent):
+    client, state = quiz_api_with_consent
+    created = client.post(f"/sessions/{state['session_id']}/quiz")
+    question = next(row for row in state["questions"] if row["question_type"] == "descriptive")
+
+    response = client.post(
+        f"/quizzes/{state['quiz_id']}/questions/{question['id']}/answer",
+        json={
+            "answer": "The net force equals mass times acceleration.",
+            "answer_signals": {
+                "input_duration_ms": 12000,
+                "keypress_count": 48,
+                "correction_count": 2,
+                "paste_count": 1,
+            },
+        },
+    )
+
+    assert created.status_code == 201
+    assert response.status_code == 403
+    assert question["answer_text"] is None
+
+
+def test_written_answer_stores_only_aggregate_signals_after_both_consents(
+    quiz_api_with_consent,
+    monkeypatch,
+):
+    client, state = quiz_api_with_consent
+    created = client.post(f"/sessions/{state['session_id']}/quiz")
+    question = next(row for row in state["questions"] if row["question_type"] == "descriptive")
+    state["authenticity_signal_consents"] = [
+        {
+            "actor_id": state["child_id"],
+            "actor_role": "child",
+            "consented": True,
+            "policy_version": main.AUTHENTICITY_SIGNAL_POLICY_VERSION,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        },
+        {
+            "actor_id": state["parent_id"],
+            "actor_role": "parent",
+            "consented": True,
+            "policy_version": main.AUTHENTICITY_SIGNAL_POLICY_VERSION,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        },
+    ]
+    monkeypatch.setattr(
+        main.quiz_service,
+        "grade_answer",
+        lambda *_args: {"score": 50.0, "criteria": [], "missed": []},
+    )
+    answer = "The net force equals mass times acceleration."
+
+    response = client.post(
+        f"/quizzes/{state['quiz_id']}/questions/{question['id']}/answer",
+        json={
+            "answer": answer,
+            "answer_signals": {
+                "input_duration_ms": 12000,
+                "keypress_count": 48,
+                "correction_count": 2,
+                "paste_count": 1,
+            },
+        },
+    )
+
+    assert created.status_code == 201
+    assert response.status_code == 200
+    assert question["answer_signals"] == {
+        "input_duration_ms": 12000,
+        "keypress_count": 48,
+        "correction_count": 2,
+        "paste_count": 1,
+        "answer_length": len(answer),
+    }
+    assert response.json()["questions"][question["position"]]["answer_signals"] == question["answer_signals"]
+    assert "keystrokes" not in question["answer_signals"]
+
+
+def test_completed_quiz_snapshots_observed_signals_in_attempt(quiz_api_with_consent):
+    import asyncio
+
+    client, state = quiz_api_with_consent
+    created = client.post(f"/sessions/{state['session_id']}/quiz")
+    assert created.status_code == 201
+
+    signals = {
+        "input_duration_ms": 12000,
+        "keypress_count": 48,
+        "correction_count": 2,
+        "paste_count": 1,
+        "answer_length": 45,
+    }
+    for question in state["questions"]:
+        question.update(
+            {
+                "answer_text": "A saved answer",
+                "grading": {"score": 100},
+                "score": 100,
+                "answered_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+    state["questions"][2]["answer_signals"] = signals
+    state["questions"].append(
+        {
+            "id": str(uuid.uuid4()),
+            "quiz_id": state["quiz_id"],
+            "child_id": state["child_id"],
+            "position": 4,
+            "question_type": "follow_up",
+            "question_text": "Explain the example in more detail.",
+            "choices": [],
+            "answer_key": None,
+            "rubric": ["A supported point", "Another supported point", "A third supported point"],
+            "citations_snapshot": [],
+            "answer_text": "A follow-up answer",
+            "grading": {"score": 100},
+            "score": 100,
+            "answer_signals": None,
+            "answered_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+
+    asyncio.run(main._complete_quiz_if_ready(state["quiz"], state["child_id"]))
+
+    assert state["attempt"]["authenticity"] == {
+        "status": "evidence_only",
+        "answer_signals": [
+            {
+                "question_position": 2,
+                "question_type": "descriptive",
+                **signals,
+            }
+        ],
+    }

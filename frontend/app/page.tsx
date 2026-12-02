@@ -44,13 +44,33 @@ type QuizQuestionResult = {
   grading: QuizGrade;
   score: number;
 };
+type AnswerSignalMetrics = {
+  input_duration_ms: number;
+  keypress_count: number;
+  correction_count: number;
+  paste_count: number;
+  answer_length: number;
+};
+type AnswerSignalSummary = AnswerSignalMetrics & {
+  question_position: number;
+  question_type: "descriptive" | "follow_up";
+};
+type AnswerSignalDraft = {
+  startedAt: number | null;
+  keypress_count: number;
+  correction_count: number;
+  paste_count: number;
+};
 type QuizHistory = {
   id: string;
   session_id: string | null;
   score: number | null;
   created_at: string;
 };
-type QuizAttemptDetail = { rubric: { questions?: QuizQuestionResult[] } | null };
+type QuizAttemptDetail = {
+  rubric: { questions?: QuizQuestionResult[] } | null;
+  authenticity: { status: "evidence_only"; answer_signals: AnswerSignalSummary[] } | null;
+};
 type ActiveStudySession = {
   id: string;
   planned_minutes: number;
@@ -68,6 +88,7 @@ type StudentQuizQuestion = {
   grading: QuizGrade | null;
   score: number | null;
   rubric: string[] | null;
+  answer_signals: AnswerSignalMetrics | null;
   answered_at: string | null;
 };
 type StudentQuiz = {
@@ -125,9 +146,12 @@ export default function DashboardPage() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [parentConsent, setParentConsent] = useState<ParentConsentState | null>(null);
   const [childConsent, setChildConsent] = useState<NoteProcessingConsent | null>(null);
+  const [parentAuthenticityConsent, setParentAuthenticityConsent] = useState<ParentConsentState | null>(null);
+  const [childAuthenticityConsent, setChildAuthenticityConsent] = useState<NoteProcessingConsent | null>(null);
   const [activeStudySession, setActiveStudySession] = useState<ActiveStudySession | null>(null);
   const [studentQuiz, setStudentQuiz] = useState<StudentQuiz | null>(null);
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
+  const answerSignalDrafts = useRef<Record<string, AnswerSignalDraft>>({});
   const [quizDetails, setQuizDetails] = useState<Record<string, QuizAttemptDetail>>({});
   const [quizDetailLoading, setQuizDetailLoading] = useState("");
   const [duration, setDuration] = useState("45");
@@ -237,6 +261,27 @@ export default function DashboardPage() {
   }, [role, selectedId]);
 
   useEffect(() => {
+    if (role !== "parent" || !selectedId) return;
+    let active = true;
+    async function loadConsent() {
+      try {
+        const response = await apiFetch(`/children/${selectedId}/authenticity-consent`);
+        if (!response.ok) throw new Error(await responseError(response));
+        if (active) {
+          setParentAuthenticityConsent({
+            childId: selectedId,
+            consent: (await response.json()) as NoteProcessingConsent,
+          });
+        }
+      } catch (reason) {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load answer-signal consent.");
+      }
+    }
+    void loadConsent();
+    return () => { active = false; };
+  }, [role, selectedId]);
+
+  useEffect(() => {
     if (role !== "child") return;
     let active = true;
     async function loadConsent() {
@@ -246,6 +291,30 @@ export default function DashboardPage() {
         if (active) setChildConsent((await response.json()) as NoteProcessingConsent);
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : "Could not load consent status.");
+      }
+    }
+    void loadConsent();
+    const timer = window.setInterval(loadConsent, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [role]);
+
+  useEffect(() => {
+    if (!childAuthenticityConsent?.enabled) answerSignalDrafts.current = {};
+  }, [childAuthenticityConsent?.enabled]);
+
+  useEffect(() => {
+    if (role !== "child") return;
+    let active = true;
+    async function loadConsent() {
+      try {
+        const response = await apiFetch("/me/authenticity-consent");
+        if (!response.ok) throw new Error(await responseError(response));
+        if (active) setChildAuthenticityConsent((await response.json()) as NoteProcessingConsent);
+      } catch (reason) {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load answer-signal consent.");
       }
     }
     void loadConsent();
@@ -453,6 +522,87 @@ export default function DashboardPage() {
     }
   }
 
+  async function changeParentAuthenticityConsent(consented: boolean) {
+    if (!selectedId) return;
+    const childId = selectedId;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await apiFetch(`/children/${childId}/authenticity-consent`, {
+        method: "POST",
+        body: JSON.stringify({ consented }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      setParentAuthenticityConsent({
+        childId,
+        consent: (await response.json()) as NoteProcessingConsent,
+      });
+      setNotice(consented ? "Parent answer-signal consent recorded." : "Parent answer-signal consent withdrawn.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not update answer-signal consent.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeChildAuthenticityConsent(consented: boolean) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await apiFetch("/me/authenticity-consent", {
+        method: "POST",
+        body: JSON.stringify({ consented }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      setChildAuthenticityConsent((await response.json()) as NoteProcessingConsent);
+      setNotice(consented ? "Your answer-signal consent is recorded." : "Your answer-signal consent has been withdrawn.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not update answer-signal consent.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function getAnswerSignalDraft(questionId: string) {
+    let draft = answerSignalDrafts.current[questionId];
+    if (!draft) {
+      draft = { startedAt: null, keypress_count: 0, correction_count: 0, paste_count: 0 };
+      answerSignalDrafts.current[questionId] = draft;
+    }
+    return draft;
+  }
+
+  function recordAnswerKey(questionId: string, key: string, repeat: boolean) {
+    if (!childAuthenticityConsent?.enabled || repeat) return;
+    const draft = getAnswerSignalDraft(questionId);
+    draft.startedAt ??= performance.now();
+    if (key.length === 1 || key === "Backspace" || key === "Delete" || key === "Enter") {
+      draft.keypress_count += 1;
+    }
+    if (key === "Backspace" || key === "Delete") draft.correction_count += 1;
+  }
+
+  function recordAnswerPaste(questionId: string) {
+    if (!childAuthenticityConsent?.enabled) return;
+    const draft = getAnswerSignalDraft(questionId);
+    draft.startedAt ??= performance.now();
+    draft.paste_count += 1;
+  }
+
+  function answerSignalsFor(questionId: string, submittedAt: number) {
+    if (!childAuthenticityConsent?.enabled) return undefined;
+    const draft = answerSignalDrafts.current[questionId];
+    if (!draft || draft.startedAt === null) return undefined;
+    return {
+      input_duration_ms: Math.max(0, Math.round(submittedAt - draft.startedAt)),
+      keypress_count: draft.keypress_count,
+      correction_count: draft.correction_count,
+      paste_count: draft.paste_count,
+    };
+  }
+
   async function createSessionQuiz() {
     if (!activeStudySession || !childConsent?.enabled) return;
     setBusy(true);
@@ -475,17 +625,30 @@ export default function DashboardPage() {
     if (!studentQuiz) return;
     const answer = quizAnswers[questionId]?.trim();
     if (!answer) return;
+    const question = studentQuiz.questions.find((item) => item.id === questionId);
+    if (!question) return;
+    const submittedAt = event.timeStamp;
+    const answerSignals = question.question_type === "multiple_choice"
+      ? undefined
+      : answerSignalsFor(questionId, submittedAt);
     setBusy(true);
     setError("");
     setNotice("");
     try {
       const response = await apiFetch(
         `/quizzes/${studentQuiz.id}/questions/${questionId}/answer`,
-        { method: "POST", body: JSON.stringify({ answer }) },
+        {
+          method: "POST",
+          body: JSON.stringify({
+            answer,
+            ...(answerSignals ? { answer_signals: answerSignals } : {}),
+          }),
+        },
       );
       if (!response.ok) throw new Error(await responseError(response));
       setStudentQuiz((await response.json()) as StudentQuiz);
       setQuizAnswers((previous) => ({ ...previous, [questionId]: "" }));
+      delete answerSignalDrafts.current[questionId];
       setNotice("Answer recorded.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not submit the answer.");
@@ -516,6 +679,25 @@ export default function DashboardPage() {
           <p>Consent gate: <strong>{childConsent?.enabled ? "Both consents recorded" : "Waiting for both consents"}</strong></p>
           <button className="primary-button" disabled={busy || !childConsent} onClick={() => void changeChildConsent(!childConsent?.actor_consented)}>
             {busy ? "Saving…" : childConsent?.actor_consented ? "Withdraw my consent" : "Give my consent"}
+          </button>
+        </section>
+        <section className="panel">
+          <p className="eyebrow">OPTIONAL · PRIVACY CHOICE</p>
+          <h2>Answer interaction summaries</h2>
+          <p className="muted">If you and a linked parent both opt in, ILAN records only the answer length, elapsed input time, keypress count, corrections, and paste count for written quiz answers. It does not record typed characters or clipboard contents. These are evidence only: there is no authenticity label, automatic punishment, or effect on quiz scores. Alternative input tools may not be reflected. Withdrawing consent stops new collection; previously saved summaries remain with quiz results.</p>
+          <p>Your consent: <strong>{childAuthenticityConsent?.actor_consented ? "Granted" : "Not granted"}</strong></p>
+          <p>Parent consent: <strong>{childAuthenticityConsent?.parent_consented ? "Granted" : "Not granted"}</strong></p>
+          <p>Collection status: <strong>{childAuthenticityConsent?.enabled ? "Enabled by both consents" : "Off"}</strong></p>
+          <button
+            className="primary-button"
+            disabled={busy || !childAuthenticityConsent}
+            onClick={() => void changeChildAuthenticityConsent(!childAuthenticityConsent?.actor_consented)}
+          >
+            {busy
+              ? "Saving…"
+              : childAuthenticityConsent?.actor_consented
+                ? "Withdraw answer-signal consent"
+                : "Opt in to answer summaries"}
           </button>
         </section>
         <section className="panel">
@@ -551,6 +733,15 @@ export default function DashboardPage() {
                   {criterion.evidence_quote ? ` — “${criterion.evidence_quote}”` : ""}
                 </p>
               ))}
+              {question.answer_signals && (
+                <p className="muted">
+                  Stored answer signals: {question.answer_signals.answer_length} characters,
+                  {(question.answer_signals.input_duration_ms / 1000).toFixed(1)} seconds of input,
+                  {question.answer_signals.keypress_count} keypresses,
+                  {question.answer_signals.correction_count} corrections,
+                  {question.answer_signals.paste_count} paste events. Evidence only; no authenticity score.
+                </p>
+              )}
             </details>
           ))}
           {nextQuestion && (
@@ -583,6 +774,8 @@ export default function DashboardPage() {
                       ...previous,
                       [nextQuestion.id]: event.target.value,
                     }))}
+                    onKeyDown={(event) => recordAnswerKey(nextQuestion.id, event.key, event.repeat)}
+                    onPaste={() => recordAnswerPaste(nextQuestion.id)}
                   />
                 </label>
               )}
@@ -739,6 +932,23 @@ export default function DashboardPage() {
                             ))}
                           </div>
                         ))}
+                        {quizDetails[attempt.id]?.authenticity?.answer_signals.length ? (
+                          <section>
+                            <h3>Observed answer signals</h3>
+                            <p className="muted">These are uncalibrated evidence summaries, not an authenticity judgment. They do not affect quiz scores.</p>
+                            {quizDetails[attempt.id].authenticity?.answer_signals.map((signal) => (
+                              <p className="muted" key={`${attempt.id}-${signal.question_position}`}>
+                                Question {signal.question_position + 1}: {signal.answer_length} characters,
+                                {(signal.input_duration_ms / 1000).toFixed(1)} seconds of input,
+                                {signal.keypress_count} keypresses,
+                                {signal.correction_count} corrections,
+                                {signal.paste_count} paste events.
+                              </p>
+                            ))}
+                          </section>
+                        ) : quizDetails[attempt.id] ? (
+                          <p className="muted">No answer interaction summaries are available for this attempt.</p>
+                        ) : null}
                       </details>
                     </li>
                   ))}
@@ -767,6 +977,30 @@ export default function DashboardPage() {
               <p>Consent gate: <strong>{parentConsent?.childId === selectedId && parentConsent.consent.enabled ? "Both consents recorded" : "Waiting for both consents"}</strong></p>
               <button className="primary-button" disabled={busy || parentConsent?.childId !== selectedId} onClick={() => void changeParentConsent(!(parentConsent?.childId === selectedId && parentConsent.consent.actor_consented))}>
                 {busy ? "Saving…" : parentConsent?.childId === selectedId && parentConsent.consent.actor_consented ? "Withdraw parent consent" : "Give parent consent"}
+              </button>
+            </section>
+          )}
+
+          {canManage && (
+            <section className="panel">
+              <p className="eyebrow">OPTIONAL · PRIVACY CHOICE</p>
+              <h2>Answer interaction summaries</h2>
+              <p className="muted">With both parent and child opt-in, written quiz answers store only answer length, elapsed input time, keypress count, corrections, and paste count. Typed characters and clipboard contents are never recorded. These summaries are evidence only, not a calibrated authenticity score, and never affect quiz scores or trigger punishment. Withdrawing consent stops new collection; previously saved summaries remain with quiz results.</p>
+              <p>Your consent: <strong>{parentAuthenticityConsent?.childId === selectedId && parentAuthenticityConsent.consent.actor_consented ? "Granted" : "Not granted"}</strong></p>
+              <p>Child consent: <strong>{parentAuthenticityConsent?.childId === selectedId && parentAuthenticityConsent.consent.child_consented ? "Granted" : "Not granted"}</strong></p>
+              <p>Collection status: <strong>{parentAuthenticityConsent?.childId === selectedId && parentAuthenticityConsent.consent.enabled ? "Enabled by both consents" : "Off"}</strong></p>
+              <button
+                className="primary-button"
+                disabled={busy || parentAuthenticityConsent?.childId !== selectedId}
+                onClick={() => void changeParentAuthenticityConsent(
+                  !(parentAuthenticityConsent?.childId === selectedId && parentAuthenticityConsent.consent.actor_consented),
+                )}
+              >
+                {busy
+                  ? "Saving…"
+                  : parentAuthenticityConsent?.childId === selectedId && parentAuthenticityConsent.consent.actor_consented
+                    ? "Withdraw parent answer-signal consent"
+                    : "Opt in to answer summaries"}
               </button>
             </section>
           )}

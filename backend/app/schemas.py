@@ -55,9 +55,17 @@ class TabPayload(StrictModel):
         return self
 
 
+class HeartbeatPayload(StrictModel):
+    client_time: str | None = Field(
+        default=None,
+        max_length=24,
+        pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$",
+    )
+
+
 class EventIn(StrictModel):
     session_id: UUID
-    type: Literal["tab_change", "violation", "heartbeat", "paste", "quiz_answer_meta"]
+    type: Literal["tab_change", "violation", "heartbeat"]
     payload: dict = Field(default_factory=dict)
 
     @field_validator("payload")
@@ -73,6 +81,8 @@ class EventIn(StrictModel):
             self.payload = TabPayload.model_validate(self.payload).model_dump(exclude_none=True)
         elif self.type == "violation":
             self.payload = ViolationPayload.model_validate(self.payload).model_dump()
+        else:
+            self.payload = HeartbeatPayload.model_validate(self.payload).model_dump(exclude_none=True)
         return self
 
 
@@ -170,8 +180,26 @@ class NoteProcessingConsentOut(BaseModel):
     enabled: bool
 
 
+class AnswerSignalsIn(StrictModel):
+    input_duration_ms: int = Field(ge=0, le=3_600_000)
+    keypress_count: int = Field(ge=0, le=10_000)
+    correction_count: int = Field(ge=0, le=4_000)
+    paste_count: int = Field(ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _corrections_are_keypresses(self):
+        if self.correction_count > self.keypress_count:
+            raise ValueError("correction_count cannot exceed keypress_count")
+        return self
+
+
+class AnswerSignalsOut(AnswerSignalsIn):
+    answer_length: int = Field(ge=0, le=4000)
+
+
 class QuizAnswerIn(StrictModel):
     answer: str = Field(min_length=1, max_length=4000)
+    answer_signals: AnswerSignalsIn | None = None
 
     @field_validator("answer")
     @classmethod
@@ -192,6 +220,7 @@ class QuizQuestionOut(BaseModel):
     grading: dict | None
     score: float | None
     rubric: list[str] | None = None
+    answer_signals: AnswerSignalsOut | None = None
     answered_at: datetime | None
 
 
@@ -259,6 +288,7 @@ class DashboardQuizOut(BaseModel):
 
 class QuizAttemptDetailOut(DashboardQuizOut):
     rubric: dict | None
+    authenticity: dict | None = None
 
 
 class DashboardEventOut(BaseModel):

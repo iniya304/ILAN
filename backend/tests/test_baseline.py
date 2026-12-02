@@ -48,6 +48,11 @@ def test_rate_limit():
 def test_schema_validation():
     sid = "123e4567-e89b-12d3-a456-426614174000"
     EventIn(session_id=sid, type="heartbeat")
+    EventIn(
+        session_id=sid,
+        type="heartbeat",
+        payload={"client_time": "2026-12-02T09:27:25.153Z"},
+    )
     EventIn(session_id=sid, type="tab_change", payload={"url": "https://a.com", "title": "x\x00y"})
     relevance_event = EventIn(
         session_id=sid,
@@ -68,6 +73,10 @@ def test_schema_validation():
     for bad in [dict(session_id=sid, type="evil"), dict(session_id="not-a-uuid", type="heartbeat"),
                 dict(session_id=sid, type="heartbeat", extra=1),
                 dict(session_id=sid, type="heartbeat", payload={"a": "x" * 5000}),
+                dict(session_id=sid, type="heartbeat", payload={"raw_text": "private"}),
+                dict(session_id=sid, type="heartbeat", payload={"client_time": "not a timestamp"}),
+                dict(session_id=sid, type="paste", payload={"paste_count": 1}),
+                dict(session_id=sid, type="quiz_answer_meta", payload={"raw_keystrokes": "secret"}),
                 dict(session_id=sid, type="tab_change", payload={"url": "javascript:alert(1)"}),
                 dict(session_id=sid, type="tab_change", payload={"url": "https://a.com", "relevance_score": 0.2}),
                 dict(session_id=sid, type="tab_change", payload={

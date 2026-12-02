@@ -11,6 +11,7 @@ Migrations, applied in order in the Supabase SQL Editor (later: `supabase/migrat
 7. `08_note_retrieval.sql`: service-role-only RPCs for session-scoped corpus and dense retrieval
 8. `09_note_processing_consent.sql`: parent/child consent state for external note processing
 9. `10_quiz_pipeline.sql`: consent-gated quiz, question, citation, and grade storage
+10. `11_authenticity_signals.sql`: separate parent/child consent and derived answer-interaction summaries
 
 ```mermaid
 erDiagram
@@ -31,6 +32,7 @@ erDiagram
   NOTE_CHUNKS ||--o{ QUESTION_CHUNKS : supports
   QUIZ_QUESTIONS ||--o{ QUESTION_CHUNKS : cites
   PROFILES ||--o{ NOTE_PROCESSING_CONSENTS : grants
+  PROFILES ||--o{ AUTHENTICITY_SIGNAL_CONSENTS : grants
   PROFILES ||--o{ SITE_RULES : configures
   PROFILES ||--o{ SESSION_ALERTS : receives
   PROFILES ||--o{ EXPORT_JOBS : "data of"
@@ -44,7 +46,7 @@ erDiagram
 | `family_links` is a many-to-many junction (parent, member) | A child can have two parents, and a parent can have several children and viewers. |
 | `topics` + `session_topics` is a many-to-many junction | A topic recurs across sessions, and a session covers many topics. This is the base for mastery tracking. |
 | `child_id` is repeated on `events` and `quiz_attempts` | Deliberate denormalization: faster RLS checks and simple per-child retention and export. A composite foreign key `(session_id, child_id)` makes divergence impossible. |
-| `rubric`, `authenticity` stored as JSONB snapshots | Scores must stay explainable after raw events are purged ("snapshot, don't reference"). |
+| `rubric`, `authenticity` stored as JSONB snapshots | Scores and consented answer-interaction summaries stay explainable after raw events are purged ("snapshot, don't reference"). No authenticity classification is calibrated. |
 | `audit_log` has no foreign keys and a no-update/no-delete trigger | Audit rows must survive account deletion and cannot be rewritten. |
 | Roles come from `profiles`, set by a trigger from server-only `app_metadata` | Users can edit `user_metadata`, so it is never trusted. |
 | Small tables, few indexes | Estimated about 1,000 events per child per day, so about 60,000 rows at the 60-day limit. Partitioning would be over-engineering here. |
@@ -63,6 +65,7 @@ Primary-key and unique constraints are indexed by Postgres automatically; plain 
 ## Tables still to add (with the feature that needs them)
 
 - Quiz pipeline tables are added in migration 10. Completed attempts snapshot question text, rubric grades, answer excerpts, and citations so results remain explainable if notes are later deleted.
+- Migration 11 adds separate parent/child consent for answer-interaction metrics, stores only aggregate input timing/counts, and snapshots them on completed attempts. The event log contains the same summaries and remains subject to 60-day retention.
 - Rewards: `points_ledger`, `rewards`, `badges`.
 - Reports: `daily_reports`. Adaptive quizzing: `topic_mastery` (child, topic).
 - Parent deletion with 7-day grace: `deletion_requests`.

@@ -68,6 +68,7 @@ MAX_OCR_PAGES = 20
 MAX_OCR_PIXELS = 16_000_000
 OCR_TIMEOUT_SECONDS = 10
 NOTE_PROCESSING_POLICY_VERSION = "anthropic-quiz-processing-v2"
+AUTHENTICITY_SIGNAL_POLICY_VERSION = "quiz-answer-signals-v1"
 
 
 @asynccontextmanager
@@ -174,7 +175,9 @@ async def _require_family_child(user: AuthUser, child_id: uuid.UUID) -> None:
         raise HTTPException(status_code=404, detail="Not found")
 
 
-async def _note_processing_consent_state(
+async def _consent_state(
+    table_name: str,
+    policy_version: str,
     child_id: uuid.UUID,
     actor_id: str,
     actor_role: str,
@@ -190,7 +193,7 @@ async def _note_processing_consent_state(
     )
     parent_ids = {row["parent_id"] for row in parent_links}
     records = await db.select_many(
-        "note_processing_consents",
+        table_name,
         {
             "child_id": f"eq.{child_id}",
             "select": "actor_id,actor_role,consented,policy_version,updated_at",
@@ -200,7 +203,7 @@ async def _note_processing_consent_state(
     current_records = {
         row["actor_id"]: row
         for row in records
-        if row["policy_version"] == NOTE_PROCESSING_POLICY_VERSION
+        if row["policy_version"] == policy_version
     }
     child_record = current_records.get(str(child_id))
     parent_records = [
@@ -227,7 +230,7 @@ async def _note_processing_consent_state(
     )
     parent_consented = bool(parent_records)
     return {
-        "policy_version": NOTE_PROCESSING_POLICY_VERSION,
+        "policy_version": policy_version,
         "actor_consented": actor_consented,
         "child_consented": child_consented,
         "child_consented_at": child_consented_at,
@@ -237,22 +240,81 @@ async def _note_processing_consent_state(
     }
 
 
-async def _set_note_processing_consent(
+async def _note_processing_consent_state(
+    child_id: uuid.UUID,
+    actor_id: str,
+    actor_role: str,
+) -> dict:
+    return await _consent_state(
+        "note_processing_consents",
+        NOTE_PROCESSING_POLICY_VERSION,
+        child_id,
+        actor_id,
+        actor_role,
+    )
+
+
+async def _authenticity_signal_consent_state(
+    child_id: uuid.UUID,
+    actor_id: str,
+    actor_role: str,
+) -> dict:
+    return await _consent_state(
+        "authenticity_signal_consents",
+        AUTHENTICITY_SIGNAL_POLICY_VERSION,
+        child_id,
+        actor_id,
+        actor_role,
+    )
+
+
+async def _set_consent(
+    table_name: str,
+    policy_version: str,
     child_id: uuid.UUID,
     user: AuthUser,
     consented: bool,
 ) -> dict:
     await db.upsert(
-        "note_processing_consents",
+        table_name,
         {
             "child_id": str(child_id),
             "actor_id": user.id,
             "actor_role": user.role,
             "consented": consented,
-            "policy_version": NOTE_PROCESSING_POLICY_VERSION,
+            "policy_version": policy_version,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
         },
     )
-    return await _note_processing_consent_state(child_id, user.id, user.role)
+    return await _consent_state(table_name, policy_version, child_id, user.id, user.role)
+
+
+async def _set_note_processing_consent(
+    child_id: uuid.UUID,
+    user: AuthUser,
+    consented: bool,
+) -> dict:
+    return await _set_consent(
+        "note_processing_consents",
+        NOTE_PROCESSING_POLICY_VERSION,
+        child_id,
+        user,
+        consented,
+    )
+
+
+async def _set_authenticity_signal_consent(
+    child_id: uuid.UUID,
+    user: AuthUser,
+    consented: bool,
+) -> dict:
+    return await _set_consent(
+        "authenticity_signal_consents",
+        AUTHENTICITY_SIGNAL_POLICY_VERSION,
+        child_id,
+        user,
+        consented,
+    )
 
 
 async def _require_note_processing_consent(child_id: str) -> None:
@@ -265,6 +327,19 @@ async def _require_note_processing_consent(child_id: str) -> None:
         raise HTTPException(
             status_code=403,
             detail="Current child and parent consent is required",
+        )
+
+
+async def _require_authenticity_signal_consent(child_id: str) -> None:
+    state = await _authenticity_signal_consent_state(
+        uuid.UUID(child_id),
+        child_id,
+        "child",
+    )
+    if not state["enabled"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Current child and parent consent is required for answer signals",
         )
 
 
@@ -293,7 +368,7 @@ async def _quiz_response(quiz_record: dict, child_id: str) -> dict:
             "child_id": f"eq.{child_id}",
             "select": (
                 "id,position,question_type,question_text,choices,rubric,answer_text,"
-                "grading,score,answered_at"
+                "grading,score,answer_signals,answered_at"
             ),
             "order": "position.asc",
             "limit": "10",
@@ -324,6 +399,7 @@ async def _quiz_response(quiz_record: dict, child_id: str) -> dict:
                 "grading": question["grading"],
                 "score": question["score"],
                 "rubric": question["rubric"] if question["answer_text"] is not None else None,
+                "answer_signals": question.get("answer_signals"),
                 "answered_at": question["answered_at"],
             }
             for question in questions
@@ -452,6 +528,62 @@ async def set_child_note_processing_consent(
 
 
 @app.get(
+    "/children/{child_id}/authenticity-consent",
+    response_model=NoteProcessingConsentOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_parent_authenticity_signal_consent(
+    child_id: uuid.UUID,
+    user: AuthUser = Depends(require_role("parent")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    await _require_parent_child(user.id, child_id)
+    return await _authenticity_signal_consent_state(child_id, user.id, user.role)
+
+
+@app.post(
+    "/children/{child_id}/authenticity-consent",
+    response_model=NoteProcessingConsentOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def set_parent_authenticity_signal_consent(
+    child_id: uuid.UUID,
+    body: NoteProcessingConsentIn,
+    user: AuthUser = Depends(require_role("parent")),
+    _: None = Depends(user_rate_limit("10/minute")),
+):
+    await _require_parent_child(user.id, child_id)
+    return await _set_authenticity_signal_consent(child_id, user, body.consented)
+
+
+@app.get(
+    "/me/authenticity-consent",
+    response_model=NoteProcessingConsentOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_child_authenticity_signal_consent(
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    child_id = uuid.UUID(user.id)
+    return await _authenticity_signal_consent_state(child_id, user.id, user.role)
+
+
+@app.post(
+    "/me/authenticity-consent",
+    response_model=NoteProcessingConsentOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def set_child_authenticity_signal_consent(
+    body: NoteProcessingConsentIn,
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("10/minute")),
+):
+    child_id = uuid.UUID(user.id)
+    return await _set_authenticity_signal_consent(child_id, user, body.consented)
+
+
+@app.get(
     "/children/{child_id}/overview",
     response_model=ChildOverviewOut,
     dependencies=[Depends(ip_rate_limit)],
@@ -559,11 +691,13 @@ async def get_quiz_attempt_detail(
         {
             "id": f"eq.{attempt_id}",
             "child_id": f"eq.{child_id}",
-            "select": "id,session_id,score,created_at,rubric",
+            "select": "id,session_id,score,created_at,rubric,authenticity",
         },
     )
     if not attempt:
         raise HTTPException(status_code=404, detail="Not found")
+    if user.role != "parent":
+        attempt["authenticity"] = None
     return attempt
 
 
@@ -1436,7 +1570,7 @@ async def _complete_quiz_if_ready(quiz_record: dict, child_id: str) -> None:
             "child_id": f"eq.{child_id}",
             "select": (
                 "id,question_type,question_text,rubric,citations_snapshot,answer_text,"
-                "grading,score,answered_at"
+                "grading,score,answer_signals,position,answered_at"
             ),
             "order": "position.asc",
             "limit": "10",
@@ -1473,6 +1607,15 @@ async def _complete_quiz_if_ready(quiz_record: dict, child_id: str) -> None:
                 for question in questions
             ]
         }
+        answer_signals = [
+            {
+                "question_position": question["position"],
+                "question_type": question["question_type"],
+                **question["answer_signals"],
+            }
+            for question in questions
+            if question.get("answer_signals")
+        ]
         await db.insert(
             "quiz_attempts",
             {
@@ -1481,6 +1624,11 @@ async def _complete_quiz_if_ready(quiz_record: dict, child_id: str) -> None:
                 "session_id": quiz_record["session_id"],
                 "score": score,
                 "rubric": snapshot,
+                "authenticity": (
+                    {"status": "evidence_only", "answer_signals": answer_signals}
+                    if answer_signals
+                    else None
+                ),
             },
         )
     rows = await db.update(
@@ -1527,7 +1675,7 @@ async def answer_quiz_question(
             "child_id": f"eq.{user.id}",
             "select": (
                 "id,question_type,question_text,choices,answer_key,rubric,"
-                "answer_text,grading,score"
+                "answer_text,grading,score,answer_signals"
             ),
         },
     )
@@ -1535,6 +1683,17 @@ async def answer_quiz_question(
         raise HTTPException(status_code=404, detail="Not found")
 
     answer = body.answer
+    answer_signals = None
+    if body.answer_signals is not None:
+        if question["question_type"] == "multiple_choice":
+            raise HTTPException(
+                status_code=422,
+                detail="Answer signals are only accepted for written answers",
+            )
+        await _require_authenticity_signal_consent(user.id)
+        answer_signals = body.answer_signals.model_dump()
+        answer_signals["answer_length"] = len(answer)
+
     if question["answer_text"] is not None:
         if question["answer_text"] != answer:
             raise HTTPException(status_code=409, detail="Question already answered")
@@ -1565,6 +1724,7 @@ async def answer_quiz_question(
             },
             {
                 "answer_text": answer,
+                "answer_signals": answer_signals,
                 "grading": grading,
                 "score": score,
                 "answered_at": datetime.now(timezone.utc).isoformat(),
