@@ -2,7 +2,7 @@ import logging
 import secrets
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
 import pymupdf
@@ -28,7 +28,9 @@ from .rag import (
 from .schemas import (
     EventIn,
     ChildOverviewOut,
+    BadgeOut,
     CurrentUserOut,
+    DailyReportOut,
     DashboardChildOut,
     MemberCreate,
     MemberCreated,
@@ -671,7 +673,99 @@ async def get_child_overview(
         "recent_events": events,
         "alerts": alerts,
         "site_rules": rules,
+        "badges": await db.select_many(
+            "badges",
+            {
+                "child_id": f"eq.{child_id}",
+                "select": "id,badge_code,awarded_at",
+                "order": "awarded_at.desc",
+                "limit": "100",
+            },
+        ),
     }
+
+
+async def _daily_report_for_child(child_id: uuid.UUID, report_date: date) -> dict:
+    today_utc = datetime.now(timezone.utc).date()
+    if report_date > today_utc:
+        raise HTTPException(status_code=422, detail="Report date cannot be in the future")
+
+    existing = await db.select_one(
+        "daily_reports",
+        {
+            "child_id": f"eq.{child_id}",
+            "report_date": f"eq.{report_date.isoformat()}",
+            "select": "child_id,report_date,timezone,report,generated_at",
+        },
+    )
+    if existing and report_date < today_utc:
+        return existing
+    if report_date < today_utc - timedelta(days=59):
+        raise HTTPException(status_code=404, detail="Not found")
+
+    await db.rpc(
+        "generate_daily_report",
+        {"p_child_id": str(child_id), "p_report_date": report_date.isoformat()},
+    )
+    report = await db.select_one(
+        "daily_reports",
+        {
+            "child_id": f"eq.{child_id}",
+            "report_date": f"eq.{report_date.isoformat()}",
+            "select": "child_id,report_date,timezone,report,generated_at",
+        },
+    )
+    if not report:
+        raise HTTPException(status_code=502, detail="Daily report could not be loaded")
+    return report
+
+
+@app.get(
+    "/children/{child_id}/daily-reports/{report_date}",
+    response_model=DailyReportOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_child_daily_report(
+    child_id: uuid.UUID,
+    report_date: date,
+    user: AuthUser = Depends(require_role("parent", "sibling_viewer")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    await _require_family_child(user, child_id)
+    return await _daily_report_for_child(child_id, report_date)
+
+
+@app.get(
+    "/me/daily-reports/{report_date}",
+    response_model=DailyReportOut,
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_own_daily_report(
+    report_date: date,
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    return await _daily_report_for_child(uuid.UUID(user.id), report_date)
+
+
+@app.get(
+    "/me/badges",
+    response_model=list[BadgeOut],
+    dependencies=[Depends(ip_rate_limit)],
+)
+async def get_own_badges(
+    user: AuthUser = Depends(require_role("child")),
+    _: None = Depends(user_rate_limit("30/minute")),
+):
+    return await db.select_many(
+        "badges",
+        {
+            "child_id": f"eq.{user.id}",
+            "select": "id,badge_code,awarded_at",
+            "order": "awarded_at.desc",
+            "limit": "100",
+        },
+    )
 
 
 @app.get(

@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -286,6 +286,24 @@ class DashboardQuizOut(BaseModel):
     created_at: datetime
 
 
+class BadgeOut(BaseModel):
+    id: UUID
+    badge_code: Literal[
+        "first_completed_session",
+        "three_day_streak",
+        "seven_day_streak",
+    ]
+    awarded_at: datetime
+
+
+class DailyReportOut(BaseModel):
+    child_id: UUID
+    report_date: date
+    timezone: Literal["UTC"]
+    report: dict
+    generated_at: datetime
+
+
 class QuizAttemptDetailOut(DashboardQuizOut):
     rubric: dict | None
     authenticity: dict | None = None
@@ -306,6 +324,7 @@ class ChildOverviewOut(BaseModel):
     recent_events: list[DashboardEventOut]
     alerts: list[SessionAlertOut]
     site_rules: list[SiteRuleOut]
+    badges: list[BadgeOut] = Field(default_factory=list)
 
 
 class SyllabusIn(StrictModel):

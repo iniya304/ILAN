@@ -76,6 +76,7 @@ def dashboard_api(monkeypatch):
                 "resolved_at": None,
             }
         ],
+        "badges": [],
         "rules": [{"id": str(uuid.uuid4()), "domain": "example.com", "created_at": now}],
     }
 
@@ -130,6 +131,8 @@ def dashboard_api(monkeypatch):
             return list(store["events"])
         if table == "session_alerts":
             return list(store["alerts"])
+        if table == "badges":
+            return list(store["badges"])
         if table == "site_rules":
             return list(store["rules"])
         if table == "sessions":

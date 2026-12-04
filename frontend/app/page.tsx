@@ -15,6 +15,24 @@ type Alert = {
   created_at: string;
   resolved_at: string | null;
 };
+type BadgeCode = "first_completed_session" | "three_day_streak" | "seven_day_streak";
+type Badge = { id: string; badge_code: BadgeCode; awarded_at: string };
+type DailyReport = {
+  child_id: string;
+  report_date: string;
+  timezone: "UTC";
+  generated_at: string;
+  report: {
+    session_count: number;
+    planned_minutes: number;
+    actual_minutes: number;
+    violation_count: number;
+    quiz_count: number;
+    average_quiz_score: number | null;
+    presence_percentage: number | null;
+    badges: { badge_code: BadgeCode; awarded_at: string }[];
+  };
+};
 type Event = {
   type: string;
   payload: Record<string, unknown>;
@@ -124,6 +142,7 @@ type Overview = {
   recent_events: Event[];
   alerts: Alert[];
   site_rules: Rule[];
+  badges: Badge[];
 };
 type CreatedMember = { email: string; temporary_password: string };
 
@@ -136,6 +155,61 @@ async function responseError(response: Response) {
   }
 }
 
+function badgeName(code: BadgeCode) {
+  return {
+    first_completed_session: "First completed session",
+    three_day_streak: "Three-day study streak",
+    seven_day_streak: "Seven-day study streak",
+  }[code];
+}
+
+function DailyReportPanel({
+  report,
+  reportDate,
+  maxDate,
+  badges,
+  onDateChange,
+  onRefresh,
+}: {
+  report: DailyReport | null;
+  reportDate: string;
+  maxDate: string;
+  badges: Badge[];
+  onDateChange: (value: string) => void;
+  onRefresh: () => void;
+}) {
+  return (
+    <section className="panel">
+      <div className="section-heading">
+        <div><p className="eyebrow">DAILY SUMMARY · UTC</p><h2>Study report</h2></div>
+        <div>
+          <label>Report date<input type="date" value={reportDate} max={maxDate} onChange={(event) => {
+            if (event.target.value) onDateChange(event.target.value);
+          }} /></label>
+          <button className="text-button" type="button" onClick={onRefresh}>Refresh report</button>
+        </div>
+      </div>
+      {report ? (
+        <>
+          <div className="summary-grid">
+            <article className="summary-card"><span className="muted">Study time</span><strong>{report.report.actual_minutes} / {report.report.planned_minutes} min</strong><span className="small-muted">{report.report.session_count} sessions</span></article>
+            <article className="summary-card"><span className="muted">Blocked-site attempts</span><strong>{report.report.violation_count}</strong><span className="small-muted">Evidence, not a judgment</span></article>
+            <article className="summary-card"><span className="muted">Quiz average</span><strong>{report.report.average_quiz_score === null ? "—" : `${report.report.average_quiz_score}%`}</strong><span className="small-muted">{report.report.quiz_count} completed quizzes</span></article>
+            <article className="summary-card"><span className="muted">Camera presence</span><strong>{report.report.presence_percentage === null ? "Not collected" : `${report.report.presence_percentage}%`}</strong><span className="small-muted">Does not represent attention</span></article>
+          </div>
+          <p className="muted">Badges earned this day: {report.report.badges.length ? report.report.badges.map((badge) => badgeName(badge.badge_code)).join(", ") : "none"}.</p>
+        </>
+      ) : <p className="muted">Loading report…</p>}
+      <div>
+        <h3>Completion badges</h3>
+        {badges.length
+          ? <ul className="item-list">{badges.map((badge) => <li key={badge.id}><span>{badgeName(badge.badge_code)}</span><small>{new Date(badge.awarded_at).toLocaleDateString()}</small></li>)}</ul>
+          : <p className="muted">No badges earned yet. Badges recognize completed sessions and streaks; they do not rank or penalize students.</p>}
+      </div>
+    </section>
+  );
+}
+
 export default function DashboardPage() {
   const router = useRouter();
   const [clock, setClock] = useState(0);
@@ -144,6 +218,12 @@ export default function DashboardPage() {
   const [selectedId, setSelectedId] = useState("");
   const selectedIdRef = useRef("");
   const [overview, setOverview] = useState<Overview | null>(null);
+  const [dailyReport, setDailyReport] = useState<DailyReport | null>(null);
+  const [childBadges, setChildBadges] = useState<Badge[]>([]);
+  const [reportDate, setReportDate] = useState(
+    () => new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+  );
+  const [reportRefresh, setReportRefresh] = useState(0);
   const [parentConsent, setParentConsent] = useState<ParentConsentState | null>(null);
   const [childConsent, setChildConsent] = useState<NoteProcessingConsent | null>(null);
   const [parentAuthenticityConsent, setParentAuthenticityConsent] = useState<ParentConsentState | null>(null);
@@ -238,6 +318,41 @@ export default function DashboardPage() {
       window.clearInterval(timer);
     };
   }, [selectedId]);
+
+  useEffect(() => {
+    if (role !== "child" && !selectedId) return;
+    let active = true;
+    async function loadDailyReport() {
+      try {
+        const path = role === "child"
+          ? `/me/daily-reports/${reportDate}`
+          : `/children/${selectedId}/daily-reports/${reportDate}`;
+        const response = await apiFetch(path);
+        if (!response.ok) throw new Error(await responseError(response));
+        if (active) setDailyReport((await response.json()) as DailyReport);
+      } catch (reason) {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load the daily report.");
+      }
+    }
+    void loadDailyReport();
+    return () => { active = false; };
+  }, [role, selectedId, reportDate, reportRefresh]);
+
+  useEffect(() => {
+    if (role !== "child") return;
+    let active = true;
+    async function loadBadges() {
+      try {
+        const response = await apiFetch("/me/badges");
+        if (!response.ok) throw new Error(await responseError(response));
+        if (active) setChildBadges((await response.json()) as Badge[]);
+      } catch (reason) {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load badges.");
+      }
+    }
+    void loadBadges();
+    return () => { active = false; };
+  }, [role]);
 
   useEffect(() => {
     if (role !== "parent" || !selectedId) return;
@@ -461,6 +576,16 @@ export default function DashboardPage() {
     setOverview((await response.json()) as Overview);
   }
 
+  function changeReportDate(value: string) {
+    setDailyReport(null);
+    setReportDate(value);
+  }
+
+  function refreshDailyReport() {
+    setDailyReport(null);
+    setReportRefresh((previous) => previous + 1);
+  }
+
   async function loadQuizAttemptDetail(attemptId: string) {
     if (!selectedId || quizDetails[attemptId]) return;
     setQuizDetailLoading(attemptId);
@@ -670,6 +795,14 @@ export default function DashboardPage() {
         <section className="panel"><h1>Use the ILAN extension</h1><p className="muted">The browser extension is where study sessions are started and monitored.</p></section>
         {error && <p className="error banner" role="alert">{error}</p>}
         {notice && <p className="success banner" role="status">{notice}</p>}
+        <DailyReportPanel
+          report={dailyReport}
+          reportDate={reportDate}
+          maxDate={new Date().toISOString().slice(0, 10)}
+          badges={childBadges}
+          onDateChange={changeReportDate}
+          onRefresh={refreshDailyReport}
+        />
         <section className="panel">
           <p className="eyebrow">PRIVACY CHOICE</p>
           <h2>AI quiz processing</h2>
@@ -815,6 +948,7 @@ export default function DashboardPage() {
               const nextId = event.target.value;
               selectedIdRef.current = nextId;
               setSelectedId(nextId);
+              setDailyReport(null);
               const child = children.find((item) => item.id === nextId);
               setDuration(String(child?.duration_minutes ?? 45));
             }}>
@@ -852,6 +986,14 @@ export default function DashboardPage() {
 
       {currentOverview && (
         <>
+          <DailyReportPanel
+            report={dailyReport?.child_id === selectedId ? dailyReport : null}
+            reportDate={reportDate}
+            maxDate={new Date().toISOString().slice(0, 10)}
+            badges={currentOverview.badges}
+            onDateChange={changeReportDate}
+            onRefresh={refreshDailyReport}
+          />
           <section className="summary-grid">
             <article className="panel summary-card">
               <span className="muted">Session status</span>

@@ -1,6 +1,7 @@
 """Thin PostgREST client. Uses the service-role key, so every caller MUST authorize first.
 Errors are logged without bodies and re-raised as generic messages (no DB details leak)."""
 import logging
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -50,7 +51,7 @@ async def _call(
     return r.json()
 
 
-async def rpc(function: str, arguments: dict) -> list[dict]:
+async def rpc(function: str, arguments: dict) -> Any:
     try:
         r = await client.post(
             f"{base_url()}/rest/v1/rpc/{quote(function, safe='')}",

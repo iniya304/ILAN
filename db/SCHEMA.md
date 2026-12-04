@@ -12,6 +12,7 @@ Migrations, applied in order in the Supabase SQL Editor (later: `supabase/migrat
 8. `09_note_processing_consent.sql`: parent/child consent state for external note processing
 9. `10_quiz_pipeline.sql`: consent-gated quiz, question, citation, and grade storage
 10. `11_authenticity_signals.sql`: separate parent/child consent and derived answer-interaction summaries
+11. `12_rewards_reports.sql`: completion/streak badges and stored UTC daily summaries
 
 ```mermaid
 erDiagram
@@ -35,6 +36,8 @@ erDiagram
   PROFILES ||--o{ AUTHENTICITY_SIGNAL_CONSENTS : grants
   PROFILES ||--o{ SITE_RULES : configures
   PROFILES ||--o{ SESSION_ALERTS : receives
+  PROFILES ||--o{ BADGES : earns
+  PROFILES ||--o{ DAILY_REPORTS : has
   PROFILES ||--o{ EXPORT_JOBS : "data of"
 ```
 
@@ -57,6 +60,7 @@ erDiagram
 `events` BRIN on `created_at` (purge), `quiz_attempts(child_id, created_at desc)`,
 `quiz_attempts(session_id)`, `notes(child_id, created_at desc)`, `export_jobs(child_id, created_at desc)`,
 `audit_log(child_id, created_at desc)`, `session_topics(topic_id)`, unique `topics(child_id, lower(name))`.
+`badges(child_id, awarded_at desc)` and `daily_reports(child_id, report_date desc)`.
 `note_chunks(child_id, note_id)` and a partial HNSW cosine index over non-null `note_chunks.embedding`.
 `quizzes(child_id, created_at desc)`, `quiz_questions(quiz_id, position)`, and
 `question_chunks(note_id, chunk_index)`.
@@ -66,8 +70,9 @@ Primary-key and unique constraints are indexed by Postgres automatically; plain 
 
 - Quiz pipeline tables are added in migration 10. Completed attempts snapshot question text, rubric grades, answer excerpts, and citations so results remain explainable if notes are later deleted.
 - Migration 11 adds separate parent/child consent for answer-interaction metrics, stores only aggregate input timing/counts, and snapshots them on completed attempts. The event log contains the same summaries and remains subject to 60-day retention.
-- Rewards: `points_ledger`, `rewards`, `badges`.
-- Reports: `daily_reports`. Adaptive quizzing: `topic_mastery` (child, topic).
+- Migration 12 implements badge-only rewards for the first completed session and 3-/7-day completion streaks. Points, ranking, and parent-defined redemptions are intentionally not included.
+- Migration 12 stores UTC daily report summaries; `pg_cron` must be enabled and configured to schedule generation.
+- Adaptive quizzing: `topic_mastery` (child, topic).
 - Parent deletion with 7-day grace: `deletion_requests`.
 - Family-configured block domains: `site_rules` (implemented in migration 06).
 
