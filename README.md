@@ -196,8 +196,6 @@ SECURITY.md     Security design, key handling, test coverage and gaps
 
 ## Author
 
-Built by **[Iniya M]**, B.Tech CSE (AI), third year.
+Built by **Iniya M**, B.Tech CSE (AI), third year.
 
-## License
 
-To be decided before the repository is made public.
